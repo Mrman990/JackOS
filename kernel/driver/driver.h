@@ -14,7 +14,6 @@ static bool drv_screen_print(const char *str, u8 clr)
     return true;
 }
 
-
 // Mengatur posisi kursor layar.
 static bool drv_screen_set_cursor(int row, int col)
 {
@@ -94,6 +93,17 @@ static bool drv_keyboard_try_getchar(char *out)
     return keyboard.tryGetChar(out);
 }
 
+// Mengambil informasi scroll dari mouse.
+static bool drv_mouse_take_scroll(int *delta)
+{
+    if (!requireKernel("drv_mouse_take_scroll"))
+        return false;
+
+    if (delta == nullptr)
+        return false;
+
+    return ps2Mouse.takeScroll(delta);
+}
 
 // Baca satu baris dengan echo dan backspace. Mengembalikan panjang baris,
 // atau -1 jika ditolak.

@@ -75,12 +75,37 @@ static void sysFormatItemNumber(u32 value, int minWidth, char *out)
     out[pos] = '\0';
 }
 
-static RdResult sys_list_items_panel()
+static RdResult sys_list_items_panel(
+    int offset = 0,
+    int *totalItems = nullptr)
 {
     if (!sysPermit(PERM_LIST, "barang"))
         return RD_ACCESS_DENIED;
 
+    if (offset < 0)
+        offset = 0;
+
     CpuMode prev = kernel_enter();
+
+    // Hitung jumlah barang aktif.
+    int total = 0;
+
+    for (int i = 0; i < RD_MAX_ITEMS; i++)
+    {
+        RdItem *item = ramdisk.items[i];
+
+        if (item != nullptr && item->used)
+            total++;
+    }
+
+    if (totalItems != nullptr)
+        *totalItems = total;
+
+    // Batasi posisi scroll agar tidak melewati data terakhir.
+    int maxOffset = (total > 9) ? total - 9 : 0;
+
+    if (offset > maxOffset)
+        offset = maxOffset;
 
     // Bersihkan area daftar sebelumnya.
     const char *blank = "                                     ";
@@ -95,89 +120,88 @@ static RdResult sys_list_items_panel()
         CLR_RED);
 
     int row = 4;
-    int nomorUrut = 1;
+    int nomorUrut = 0;
+    int shown = 0;
 
     for (int i = 0; i < RD_MAX_ITEMS; i++)
     {
         RdItem *item = ramdisk.items[i];
 
-        if (item == nullptr)
-            continue;
-        const RdItem &it = *item;
-
-        if (!it.used)
+        if (item == nullptr || !item->used)
             continue;
 
-        char line[64];
-        int pos = 0;
-
-        // Kolom nomor urut.
-        char noText[12];
-
-        sysFormatItemNumber(
-            (u32)nomorUrut,
-            1,
-            noText);
-
-        for (int c = 0; noText[c] != '\0'; c++)
-            line[pos++] = noText[c];
-
-        while (pos < 3)
-            line[pos++] = ' ';
-
-        // Kolom ID: minimal 4 digit.
-        char idText[12];
-
-        sysFormatItemNumber(
-            it.id,
-            4,
-            idText);
-
-        for (int c = 0; idText[c] != '\0'; c++)
-            line[pos++] = idText[c];
-
-        // Posisi awal kolom nama.
-        while (pos < 13)
-            line[pos++] = ' ';
-
-        // Kolom nama barang.
-        int nameStart = pos;
-
-        for (int c = 0;
-             it.name[c] != '\0' && pos - nameStart < 18;
-             c++)
+        // Lewati barang sebelum posisi scroll.
+        if (nomorUrut >= offset && shown < 9)
         {
-            line[pos++] = it.name[c];
+            const RdItem &it = *item;
+
+            char line[64];
+            int pos = 0;
+
+            // Nomor urut barang.
+            char noText[12];
+
+            sysFormatItemNumber(
+                (u32)(nomorUrut + 1),
+                1,
+                noText);
+
+            for (int c = 0; noText[c] != '\0'; c++)
+                line[pos++] = noText[c];
+
+            while (pos < 3)
+                line[pos++] = ' ';
+
+            // ID barang.
+            char idText[12];
+
+            sysFormatItemNumber(
+                it.id,
+                4,
+                idText);
+
+            for (int c = 0; idText[c] != '\0'; c++)
+                line[pos++] = idText[c];
+
+            while (pos < 13)
+                line[pos++] = ' ';
+
+            // Nama barang.
+            int nameStart = pos;
+
+            for (int c = 0;
+                 it.name[c] != '\0' && pos - nameStart < 18;
+                 c++)
+            {
+                line[pos++] = it.name[c];
+            }
+
+            while (pos - nameStart < 18)
+                line[pos++] = ' ';
+
+            // Jumlah stok.
+            char stockText[12];
+
+            sysFormatItemNumber(
+                it.stock,
+                1,
+                stockText);
+
+            for (int c = 0; stockText[c] != '\0'; c++)
+                line[pos++] = stockText[c];
+
+            line[pos] = '\0';
+
+            console.writeAt(row, 2, line, CLR_WHITE);
+
+            row++;
+            shown++;
         }
 
-        while (pos - nameStart < 18)
-            line[pos++] = ' ';
-
-        // Kolom jumlah stok.
-        char stockText[12];
-
-        sysFormatItemNumber(
-            it.stock,
-            1,
-            stockText);
-
-        for (int c = 0; stockText[c] != '\0'; c++)
-            line[pos++] = stockText[c];
-
-        line[pos] = '\0';
-
-        console.writeAt(row, 2, line, CLR_WHITE);
-
         nomorUrut++;
-        row++;
-
-        // Batas area daftar.
-        if (row >= 13)
-            break;
     }
 
-    // Tampilkan pesan jika tidak ada barang.
-    if (nomorUrut == 1)
+    if (total == 0)
     {
         console.writeAt(
             4, 2,
@@ -228,7 +252,7 @@ static RdResult sys_save_storage()
     StorageResult result = storage_save();
 
     kernel_leave(prev);
-    componentMonitorVisualDelay();
+    storageMonitorVisualDelay();
     storageMonitorState = STORAGE_MONITOR_READY;
     componentMonitorRefresh();
 
