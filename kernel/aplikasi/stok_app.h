@@ -1,4 +1,3 @@
-
 #pragma once
 // Aplikasi Stok Barang (mode USER).
 // Include setelah ramdisk_cmd.h dan sys_io.h.
@@ -155,6 +154,116 @@ static void stokShowError(RdResult r)
     stokPrint("\n", CLR_RED);
 }
 
+// ================= RAM MONITOR =================
+// Menampilkan barang yang BARU ditambahkan dan BELUM disimpan ke storage.
+// Setelah "5. Simpan data" berhasil, daftar ini dikosongkan.
+
+#define RAMMON_TOP 8   // baris judul panel kanan
+#define RAMMON_ROWS 14 // jumlah baris daftar (baris 10..23)
+#define RAMMON_NAME_LEN 24
+
+struct RamMonEntry
+{
+    char name[RAMMON_NAME_LEN];
+    long stock;
+};
+
+static RamMonEntry ramMonList[RAMMON_ROWS];
+static int ramMonCount = 0; // jumlah barang di daftar (maks RAMMON_ROWS)
+static int ramMonTotal = 0; // total barang baru sejak penyimpanan terakhir
+
+static void ramMonClear()
+{
+    ramMonCount = 0;
+    ramMonTotal = 0;
+}
+
+static void ramMonAdd(const char *name, long stock)
+{
+    // Daftar penuh: buang yang paling lama, simpan yang terbaru.
+    if (ramMonCount == RAMMON_ROWS)
+    {
+        for (int i = 1; i < RAMMON_ROWS; i++)
+            ramMonList[i - 1] = ramMonList[i];
+
+        ramMonCount--;
+    }
+
+    RamMonEntry &e = ramMonList[ramMonCount++];
+
+    int i = 0;
+    // Lewati spasi di awal nama (sama seperti yang disimpan RAMDisk).
+    while (name != nullptr && *name == ' ')
+        name++;
+
+    while (name != nullptr && name[i] != '\0' && i < RAMMON_NAME_LEN - 1)
+    {
+        e.name[i] = name[i];
+        i++;
+    }
+
+    e.name[i] = '\0';
+    e.stock = stock;
+    ramMonTotal++;
+}
+
+static int ramMonWriteNumber(int row, int col, long value, u8 clr)
+{
+    char digits[14];
+    int count = 0;
+
+    if (value < 0)
+        value = 0;
+
+    if (value == 0)
+        digits[count++] = '0';
+
+    while (value > 0 && count < 13)
+    {
+        digits[count++] = (char)('0' + (value % 10));
+        value /= 10;
+    }
+
+    int c = col;
+
+    while (count > 0)
+        console.putCell(row, c++, (u8)digits[--count], clr);
+
+    return c;
+}
+
+static void ramMonDraw()
+{
+    // Bersihkan seluruh panel RAM monitor.
+    for (int r = RAMMON_TOP; r < 25; r++)
+        for (int c = 41; c < 80; c++)
+            console.putCell(r, c, ' ', CLR_WHITE);
+
+    console.writeAt(RAMMON_TOP, 42, "RAM MONITOR", CLR_RED);
+
+    if (ramMonTotal == 0)
+    {
+        console.writeAt(RAMMON_TOP + 1, 42, "Belum ada barang baru.", CLR_WHITE);
+        console.writeAt(RAMMON_TOP + 2, 42, "(semua data sudah tersimpan)", CLR_POLE);
+        return;
+    }
+
+    // Jumlah barang yang belum disimpan, di sebelah judul.
+    int c = ramMonWriteNumber(RAMMON_TOP, 55, ramMonTotal, CLR_WHITE);
+    console.writeAt(RAMMON_TOP, c + 1, "belum disimpan", CLR_WHITE);
+
+    console.writeAt(RAMMON_TOP + 1, 42, "NAMA BARANG", CLR_WHITE);
+    console.writeAt(RAMMON_TOP + 1, 68, "STOK", CLR_WHITE);
+
+    for (int i = 0; i < ramMonCount; i++)
+    {
+        int row = RAMMON_TOP + 2 + i;
+
+        console.writeAt(row, 42, ramMonList[i].name, CLR_WHITE);
+        ramMonWriteNumber(row, 68, ramMonList[i].stock, CLR_WHITE);
+    }
+}
+
 // ================= CRUD =================
 
 static void stokMenuLihat()
@@ -268,6 +377,10 @@ static void stokMenuTambah()
     stokPrint("Barang ditambahkan: ID ", CLR_WHITE);
     stokPrintId(id);
     stokPrint(".\n", CLR_WHITE);
+
+    // Catat di RAM monitor (belum disimpan ke storage).
+    ramMonAdd(nama, stok);
+    ramMonDraw();
 }
 
 static void stokMenuUbah()
@@ -431,6 +544,10 @@ static void runStokApp()
             {
                 pesanSimpan = "Data berhasil disimpan!";
                 warnaPesanSimpan = CLR_WHITE;
+
+                // Semua perubahan sudah tersimpan: RAM monitor kosong lagi.
+                ramMonClear();
+                ramMonDraw();
             }
             else
             {

@@ -1866,6 +1866,87 @@ static char getMenuChoice()
 
     return choice;
 }
+// Meminta password (tampil sebagai *). Mengembalikan true bila benar.
+static bool confirmPassword()
+{
+    const char PASSWORD[] = "jack123";
+
+    char input[32];
+    int length = 0;
+
+    console.print("Password: ", CLR_WHITE);
+
+    while (true)
+    {
+        char ch = keyboard.getChar();
+
+        if (ch == '\n')
+        {
+            input[length] = '\0';
+            break;
+        }
+
+        if (ch == '\b')
+        {
+            if (length > 0)
+            {
+                length--;
+                input[length] = '\0';
+                console.putChar('\b');
+            }
+
+            continue;
+        }
+
+        if (ch >= 32 && ch <= 126 && length < 31)
+        {
+            input[length] = ch;
+            length++;
+            console.putChar('*');
+        }
+    }
+
+    console.putChar('\n');
+
+    return strEqual(input, PASSWORD);
+}
+
+// Menghapus seluruh data RAMDisk dan menyimpannya (kosong) ke storage.
+static void hapusStorage()
+{
+    console.clear();
+
+    console.print("========== HAPUS STORAGE ==========\n", CLR_RED);
+    console.print("Semua data barang di RAMDisk dan storage\n", CLR_WHITE);
+    console.print("akan dihapus dan kembali ke 0.\n\n", CLR_WHITE);
+    console.print("Masukkan password untuk konfirmasi.\n", CLR_WHITE);
+
+    if (!confirmPassword())
+    {
+        console.print("\nPassword salah! Penghapusan dibatalkan.\n", CLR_RED);
+        return;
+    }
+
+    ramdisk.reset();
+    ramMonClear();
+
+    StorageResult result = storage_save();
+
+    if (result == STORAGE_OK)
+    {
+        console.print("\nStorage berhasil dihapus. Data kembali ke 0.\n", CLR_WHITE);
+    }
+    else if (result == STORAGE_ERR_NO_DISK)
+    {
+        console.print("\nRAMDisk dikosongkan, tetapi disk tidak ditemukan,\n", CLR_RED);
+        console.print("jadi data di disk belum terhapus.\n", CLR_RED);
+    }
+    else
+    {
+        console.print("\nRAMDisk dikosongkan, tetapi gagal menulis ke disk.\n", CLR_RED);
+    }
+}
+
 static bool kernelPassword()
 {
     const char PASSWORD[] = "jack123";
@@ -1970,6 +2051,9 @@ static void showStokDashboard()
     syncLogRow = 15;
 
     componentMonitorRefresh();
+
+    // Panel RAM monitor di bawah THREAD MONITOR.
+    ramMonDraw();
 
     console.setCursor(2, 2);
 }
@@ -2239,6 +2323,8 @@ static void systemTestingMenu()
         console.print("[1] Informasi Sistem\n", CLR_WHITE);
         console.print("[2] Memory Management\n", CLR_WHITE);
         console.print("[3] Synchronization Test\n", CLR_WHITE);
+        console.print("[4] Hapus Storage\n", CLR_WHITE);
+        console.print("[5] Developer JACK 0S\n", CLR_WHITE);
         console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
 
         console.print("\nPilih menu: ", CLR_WHITE);
@@ -2276,6 +2362,27 @@ static void systemTestingMenu()
 
             console.print("\nTekan tombol apa saja untuk kembali...");
             syncWaitWithScroll();
+        }
+        else if (choice == '4')
+        {
+            hapusStorage();
+
+            console.print("\nTekan tombol apa saja untuk kembali...");
+            keyboard.getChar();
+        }
+        if (choice == '5')
+        {
+            console.clear();
+            console.print(
+                "========== Developer JACK OS ==========\n",
+                CLR_RED);
+
+            console.print("Dzaky Icksan Kastara                  |  11251070\n", CLR_WHITE);
+            console.print("Carenitha Khairunnisa Setyawati       |  11251046\n", CLR_WHITE);
+            console.print("Endrawan Radhitya Ramadhani Saputra   |  11251024\n", CLR_WHITE);
+            console.print("Huwaiza Ahmad AzfA                    |  11251094\n", CLR_WHITE);
+            console.print("\nTekan tombol apa saja untuk kembali...");
+            keyboard.getChar();
         }
         else if (choice == '0')
         {
