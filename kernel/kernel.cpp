@@ -222,7 +222,226 @@ public:
         print(str, color);
     }
 };
+// ============================================================
+// PS/2 MOUSE
+// ============================================================
 
+class PS2Mouse
+{
+private:
+    u8 packet[4];
+    int packetIndex;
+    int packetSize;
+    int scrollValue;
+    bool initialized;
+
+    static bool waitInputClear()
+    {
+        for (volatile u32 i = 0; i < 1000000; i++)
+        {
+            if (!(inb(0x64) & 0x02))
+                return true;
+        }
+
+        return false;
+    }
+
+    static bool waitOutput(bool mouseSource, u8 *value)
+    {
+        if (value == nullptr)
+            return false;
+
+        for (volatile u32 i = 0; i < 1000000; i++)
+        {
+            u8 status = inb(0x64);
+
+            if (status & 0x01)
+            {
+                u8 data = inb(0x60);
+                bool fromMouse = (status & 0x20) != 0;
+
+                if (fromMouse == mouseSource)
+                {
+                    *value = data;
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    static bool sendMouseCommand(u8 command)
+    {
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            if (!waitInputClear())
+                return false;
+
+            outb(0x64, 0xD4);
+
+            if (!waitInputClear())
+                return false;
+
+            outb(0x60, command);
+
+            u8 response;
+
+            if (!waitOutput(true, &response))
+                return false;
+
+            if (response == 0xFA)
+                return true;
+
+            if (response != 0xFE)
+                return false;
+        }
+
+        return false;
+    }
+
+public:
+    PS2Mouse()
+        : packetIndex(0),
+          packetSize(3),
+          scrollValue(0),
+          initialized(false)
+    {
+        for (int i = 0; i < 4; i++)
+            packet[i] = 0;
+    }
+
+    bool init()
+    {
+        initialized = false;
+        packetIndex = 0;
+        scrollValue = 0;
+
+        // Aktifkan perangkat mouse tambahan.
+        if (!waitInputClear())
+            return false;
+
+        outb(0x64, 0xA8);
+
+        // Baca konfigurasi controller.
+        if (!waitInputClear())
+            return false;
+
+        outb(0x64, 0x20);
+
+        u8 config;
+
+        if (!waitOutput(false, &config))
+            return false;
+
+        // Aktifkan clock mouse dan gunakan polling.
+        config &= ~(1 << 5);
+        config &= ~(1 << 1);
+
+        if (!waitInputClear())
+            return false;
+
+        outb(0x64, 0x60);
+
+        if (!waitInputClear())
+            return false;
+
+        outb(0x60, config);
+
+        // Atur perangkat mouse.
+        if (!sendMouseCommand(0xF5))
+            return false;
+
+        if (!sendMouseCommand(0xF6))
+            return false;
+
+        // Aktifkan mode IntelliMouse.
+        if (!sendMouseCommand(0xF3) ||
+            !sendMouseCommand(200))
+            return false;
+
+        if (!sendMouseCommand(0xF3) ||
+            !sendMouseCommand(100))
+            return false;
+
+        if (!sendMouseCommand(0xF3) ||
+            !sendMouseCommand(80))
+            return false;
+
+        // Periksa identitas mouse.
+        if (!sendMouseCommand(0xF2))
+            return false;
+
+        u8 id;
+
+        if (!waitOutput(true, &id))
+            return false;
+
+        packetSize = (id == 3 || id == 4) ? 4 : 3;
+
+        // Aktifkan pengiriman data mouse.
+        if (!sendMouseCommand(0xF4))
+            return false;
+
+        initialized = true;
+        return true;
+    }
+
+    void processByte(u8 data)
+    {
+        if (!initialized)
+            return;
+
+        // Awal paket mouse harus memiliki bit sinkronisasi.
+        if (packetIndex == 0 && !(data & 0x08))
+            return;
+
+        packet[packetIndex++] = data;
+
+        if (packetIndex < packetSize)
+            return;
+
+        packetIndex = 0;
+
+        // Ambil informasi scroll dari byte keempat.
+        if (packetSize == 4)
+        {
+            int wheel = packet[3] & 0x0F;
+
+            // Konversi signed 4-bit menjadi bilangan negatif/positif.
+            if (wheel & 0x08)
+                wheel -= 16;
+
+            scrollValue += wheel;
+
+            // Batasi akumulasi scroll.
+            if (scrollValue > 120)
+                scrollValue = 120;
+
+            if (scrollValue < -120)
+                scrollValue = -120;
+        }
+    }
+
+    bool takeScroll(int *delta)
+    {
+        if (delta == nullptr || !initialized ||
+            packetSize != 4 || scrollValue == 0)
+            return false;
+
+        *delta = scrollValue;
+        scrollValue = 0;
+
+        return true;
+    }
+
+    bool wheelSupported() const
+    {
+        return initialized && packetSize == 4;
+    }
+};
+
+static PS2Mouse ps2Mouse;
 // ============================================================
 // KEYBOARD
 // ============================================================
@@ -254,10 +473,23 @@ public:
         if (out == nullptr)
             return false;
 
-        while (inb(0x64) & 1)
+        while (true)
         {
+            u8 status = inb(0x64);
+
+            if (!(status & 0x01))
+                break;
+
             u8 sc = inb(0x60);
 
+            // Data berasal dari mouse.
+            if (status & 0x20)
+            {
+                ps2Mouse.processByte(sc);
+                continue;
+            }
+
+            // Data berasal dari keyboard.
             if (sc == 0xE0)
             {
                 extended = true;
@@ -339,12 +571,31 @@ enum StorageMonitorState
     STORAGE_MONITOR_READY,
     STORAGE_MONITOR_RUNNING
 };
+// ============================================================
+// SHELL MONITOR STATE
+// ============================================================
+
+enum ShellMonitorState
+{
+    SHELL_MONITOR_NEW,
+    SHELL_MONITOR_READY,
+    SHELL_MONITOR_RUNNING,
+    SHELL_MONITOR_WAITING,
+    SHELL_MONITOR_TERMINATED
+};
+
+static ShellMonitorState shellMonitorState =
+    SHELL_MONITOR_TERMINATED;
+
+// Deklarasi fungsi pengubah status Shell.
+static void shellMonitorSetState(ShellMonitorState state);
 
 static StorageMonitorState storageMonitorState =
     STORAGE_MONITOR_TERMINATED;
 
 static void componentMonitorRefresh();
 static void componentMonitorVisualDelay();
+static void storageMonitorVisualDelay();
 // ============================================================
 // KERNEL MODULES
 // ============================================================
@@ -408,15 +659,68 @@ static void componentMonitorRefresh()
         componentMonitorWriteStatus(5, "RUNNING");
         break;
     }
+    console.writeAt(6, 42, "SHELL", CLR_WHITE);
+
+    switch (shellMonitorState)
+    {
+    case SHELL_MONITOR_NEW:
+        componentMonitorWriteStatus(6, "NEW");
+        break;
+
+    case SHELL_MONITOR_READY:
+        componentMonitorWriteStatus(6, "READY");
+        break;
+
+    case SHELL_MONITOR_RUNNING:
+        componentMonitorWriteStatus(6, "RUNNING");
+        break;
+
+    case SHELL_MONITOR_WAITING:
+        componentMonitorWriteStatus(6, "WAITING");
+        break;
+
+    case SHELL_MONITOR_TERMINATED:
+        componentMonitorWriteStatus(6, "TERMINATED");
+        break;
+    }
 }
+
 static void componentMonitorVisualDelay()
+{
+    volatile unsigned int i;
+
+    for (i = 0; i < 10000000U; i++)
+    {
+        // Visual delay
+    }
+}
+static void storageMonitorVisualDelay()
 {
     volatile unsigned int i;
 
     for (i = 0; i < 100000000U; i++)
     {
-        // Visual delay
+        // Visual delay Storage
     }
+}
+// ============================================================
+// SHELL STATUS CONTROLLER
+// ============================================================
+
+static void shellMonitorSetState(ShellMonitorState state)
+{
+    // Tidak melakukan perubahan jika status sama.
+    if (shellMonitorState == state)
+        return;
+
+    // Perbarui status Shell.
+    shellMonitorState = state;
+
+    // Perbarui tampilan Thread Monitor.
+    componentMonitorRefresh();
+
+    // Jeda visual agar perubahan terlihat.
+    componentMonitorVisualDelay();
 }
 // ============================================================
 // PRINT NUMBER
@@ -761,6 +1065,28 @@ static void printThreadInfoRow(
 // ============================================================
 // SHOW THREADS
 // ============================================================
+static const char *shellMonitorStatusName()
+{
+    switch (shellMonitorState)
+    {
+    case SHELL_MONITOR_NEW:
+        return "NEW";
+
+    case SHELL_MONITOR_READY:
+        return "READY";
+
+    case SHELL_MONITOR_RUNNING:
+        return "RUNNING";
+
+    case SHELL_MONITOR_WAITING:
+        return "WAITING";
+
+    case SHELL_MONITOR_TERMINATED:
+        return "TERMINATED";
+    }
+
+    return "UNKNOWN";
+}
 
 static void showThreads()
 {
@@ -812,24 +1138,15 @@ static void showThreads()
         id++,
         "STORAGE",
         storageStatus);
+    // SHELL
+    printThreadInfoRow(
+        id++,
+        "SHELL",
+        shellMonitorStatusName());
 
     // ========================================================
     // PENJUALAN
     // ========================================================
-
-    printThreadInfoRow(
-        id++,
-        "Penjualan",
-        threadInfoStatusOf("Penjualan"));
-
-    // ========================================================
-    // RESTOCK
-    // ========================================================
-
-    printThreadInfoRow(
-        id++,
-        "Restock",
-        threadInfoStatusOf("Restock"));
 
     for (int i = 0; i < thread_count(); i++)
     {
@@ -1446,7 +1763,7 @@ static void userModeMenu()
             showStokDashboard();
 
             thread_t *stokThread =
-                create_thread("Stok App", taskStokApp);
+                create_thread("INVENTORY", taskStokApp);
 
             if (stokThread != nullptr)
             {
@@ -1723,8 +2040,18 @@ extern "C" void kmain(void)
     console.setColor(CLR_WHITE);
     mem::init();
     ramdisk.init();
-
     scheduler_init();
+    if (ps2Mouse.init())
+    {
+        if (ps2Mouse.wheelSupported())
+            console.print("[PS2] Mouse scroll siap.\n", CLR_WHITE);
+        else
+            console.print("[PS2] Mouse terdeteksi, wheel tidak tersedia.\n", CLR_RED);
+    }
+    else
+    {
+        console.print("[PS2] Mouse gagal diinisialisasi.\n", CLR_RED);
+    }
     mutex_set_logger(logMutexEvent);
     testATA();
     StorageResult initResult = storage_init();

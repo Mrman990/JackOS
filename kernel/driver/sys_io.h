@@ -73,6 +73,21 @@ static bool sys_try_getchar(char *out)
     return available;
 }
 
+// System call untuk membaca scroll mouse.
+static bool sys_mouse_take_scroll(int *delta)
+{
+    if (delta == nullptr)
+        return false;
+
+    CpuMode prev = kernel_enter();
+
+    bool available = drv_mouse_take_scroll(delta);
+
+    kernel_leave(prev);
+
+    return available;
+}
+
 // Baca satu baris ke buf (maksimal maxLen termasuk '\0'). Return panjang, atau -1 jika argumen tidak sah.
 static int sys_read_line(char *buf, int maxLen)
 {
