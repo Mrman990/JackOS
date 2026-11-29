@@ -72,6 +72,12 @@ private:
     int row = 0;
     int col = 0;
     u8 color;
+    int scrollCount = 0; // jumlah scroll layar (dipakai fitur scroll log)
+
+    // Riwayat baris yang sudah terdorong keluar dari layar (untuk scrollback).
+    static const int HISTORY_MAX = 300;
+    u16 history[HISTORY_MAX * 80];
+    int historyCount = 0;
 
     static volatile u8 *vga()
     {
@@ -91,6 +97,23 @@ private:
 
     void scroll()
     {
+        // Simpan baris paling atas ke riwayat sebelum hilang dari layar.
+        if (historyCount == HISTORY_MAX)
+        {
+            for (int i = 0; i < (HISTORY_MAX - 1) * 80; i++)
+                history[i] = history[i + 80];
+
+            historyCount--;
+        }
+
+        for (int c = 0; c < 80; c++)
+        {
+            history[historyCount * 80 + c] =
+                (u16)vga()[c * 2] | ((u16)vga()[c * 2 + 1] << 8);
+        }
+
+        historyCount++;
+
         for (int r = 1; r < 25; r++)
         {
             for (int c = 0; c < 80 * 2; c++)
@@ -107,6 +130,7 @@ private:
         }
 
         row = 24;
+        scrollCount++;
     }
 
 public:
@@ -117,8 +141,38 @@ public:
         color = c;
     }
 
+    int scrolls() const
+    {
+        return scrollCount;
+    }
+
+    int historyRows() const
+    {
+        return historyCount;
+    }
+
+    u16 historyCell(int r, int c) const
+    {
+        return history[r * 80 + c];
+    }
+
+    u16 cellAt(int r, int c) const
+    {
+        int o = (r * 80 + c) * 2;
+        return (u16)vga()[o] | ((u16)vga()[o + 1] << 8);
+    }
+
+    void setCell(int r, int c, u16 v)
+    {
+        int o = (r * 80 + c) * 2;
+        vga()[o] = (u8)(v & 0xFF);
+        vga()[o + 1] = (u8)(v >> 8);
+    }
+
     void clear()
     {
+        historyCount = 0;
+
         for (int i = 0; i < 80 * 25 * 2; i += 2)
         {
             vga()[i] = ' ';
@@ -464,9 +518,22 @@ private:
     bool shift;
     bool caps;
     bool extended;
+    int arrowPending; // panah bawah = +1, panah atas = -1
 
 public:
-    Keyboard() : shift(false), caps(false), extended(false) {}
+    Keyboard() : shift(false), caps(false), extended(false), arrowPending(0) {}
+
+    // Mengambil jumlah tekanan panah atas/bawah sejak pemanggilan terakhir.
+    bool takeArrow(int *delta)
+    {
+        if (delta == nullptr || arrowPending == 0)
+            return false;
+
+        *delta = arrowPending;
+        arrowPending = 0;
+
+        return true;
+    }
 
     bool tryGetChar(char *out)
     {
@@ -499,6 +566,14 @@ public:
             if (extended)
             {
                 extended = false;
+
+                // Panah atas/bawah dicatat untuk fitur scroll.
+                // Tombol lain yang diawali 0xE0 tetap diabaikan.
+                if (sc == 0x48)
+                    arrowPending--;
+                else if (sc == 0x50)
+                    arrowPending++;
+
                 continue;
             }
 
@@ -831,61 +906,364 @@ static void writeNumberAt(int row, int col, int number, u8 clr)
     }
 }
 
+// ------------------------------------------------------------
+// LOG MONITOR SYNCHRONIZATION TEST (bisa di-scroll)
+// ------------------------------------------------------------
+// Semua kejadian disimpan di buffer. Baris yang muat di panel tetap
+// digambar langsung seperti biasa; sisanya bisa dilihat dengan scroll
+// setelah pengujian selesai.
+
+#define SYNC_LOG_MAX 64
+#define SYNC_LOG_FIRST_ROW 3
+#define SYNC_LOG_VISIBLE 21
+
+struct SyncLogEntry
+{
+    bool isMutex;
+    u32 tid;
+    const char *name;
+    thread_state_t from;
+    thread_state_t to;
+    mutex_event_t mutexEvent;
+};
+
+static SyncLogEntry syncLog[SYNC_LOG_MAX];
+static int syncLogCount = 0;
+static int syncLogScrollBase = 0;
+
+// Menggambar satu baris log di baris layar `row`.
+static void syncDrawEntry(int row, const SyncLogEntry &e)
+{
+    for (int c = 42; c < 80; c++)
+        console.putCell(row, c, ' ', CLR_WHITE);
+
+    if (e.isMutex)
+    {
+        console.writeAt(row, 42, "[MUTEX]", CLR_RED);
+
+        if (e.mutexEvent == MUTEX_EVENT_WAIT)
+            console.writeAt(row, 51, "WAIT", CLR_WHITE);
+        else if (e.mutexEvent == MUTEX_EVENT_LOCK)
+            console.writeAt(row, 51, "LOCK", CLR_WHITE);
+        else if (e.mutexEvent == MUTEX_EVENT_UNLOCK)
+            console.writeAt(row, 51, "UNLOCK", CLR_WHITE);
+
+        return;
+    }
+
+    console.writeAt(row, 42, "T", CLR_WHITE);
+    writeNumberAt(row, 43, (int)e.tid, CLR_WHITE);
+    console.writeAt(row, 47, e.name, CLR_WHITE);
+
+    if (e.from == e.to)
+    {
+        console.writeAt(
+            row, 70,
+            thread_state_name(e.to), CLR_WHITE);
+    }
+    else
+    {
+        console.writeAt(
+            row, 60,
+            thread_state_name(e.from), CLR_WHITE);
+
+        console.putCell(row, 68, '>', CLR_WHITE);
+
+        console.writeAt(
+            row, 70,
+            thread_state_name(e.to), CLR_WHITE);
+    }
+}
+
+// Simpan ke buffer, lalu gambar langsung selama masih ada tempat.
+static void syncLogAdd(const SyncLogEntry &e)
+{
+    if (syncLogCount == 0)
+        syncLogScrollBase = console.scrolls();
+
+    if (syncLogCount < SYNC_LOG_MAX)
+        syncLog[syncLogCount++] = e;
+
+    if (syncLogRow >= 24)
+        return;
+
+    syncDrawEntry(syncLogRow, e);
+    syncLogRow++;
+}
+
 static void logSyncThreadState(
     const thread_t *t,
     thread_state_t from,
     thread_state_t to)
 {
-    if (!syncMonitorAktif || syncLogRow >= 24)
+    if (!syncMonitorAktif || t == nullptr)
         return;
 
-    for (int c = 42; c < 80; c++)
-        console.putCell(syncLogRow, c, ' ', CLR_WHITE);
+    SyncLogEntry e;
+    e.isMutex = false;
+    e.tid = t->tid;
+    e.name = t->name;
+    e.from = from;
+    e.to = to;
+    e.mutexEvent = MUTEX_EVENT_WAIT;
 
-    console.writeAt(syncLogRow, 42, "T", CLR_WHITE);
-    writeNumberAt(syncLogRow, 43, t->tid, CLR_WHITE);
-    console.writeAt(syncLogRow, 47, t->name, CLR_WHITE);
-
-    if (from == to)
-    {
-        console.writeAt(
-            syncLogRow, 70,
-            thread_state_name(to), CLR_WHITE);
-    }
-    else
-    {
-        console.writeAt(
-            syncLogRow, 60,
-            thread_state_name(from), CLR_WHITE);
-
-        console.putCell(syncLogRow, 68, '>', CLR_WHITE);
-
-        console.writeAt(
-            syncLogRow, 70,
-            thread_state_name(to), CLR_WHITE);
-    }
-
-    syncLogRow++;
+    syncLogAdd(e);
 }
 
 static void logMutexEvent(mutex_event_t event)
 {
-    if (!syncMonitorAktif || syncLogRow >= 24)
+    if (!syncMonitorAktif)
+        return;
+
+    SyncLogEntry e;
+    e.isMutex = true;
+    e.tid = 0;
+    e.name = "";
+    e.from = THREAD_NEW;
+    e.to = THREAD_NEW;
+    e.mutexEvent = event;
+
+    syncLogAdd(e);
+}
+
+// Menggambar ulang jendela log mulai dari entri ke-`offset`.
+static void syncRenderWindow(int top, int rows, int offset)
+{
+    for (int i = 0; i < rows; i++)
+    {
+        int idx = offset + i;
+
+        if (idx < syncLogCount)
+        {
+            syncDrawEntry(top + i, syncLog[idx]);
+        }
+        else
+        {
+            for (int c = 42; c < 80; c++)
+                console.putCell(top + i, c, ' ', CLR_WHITE);
+        }
+    }
+}
+
+static int syncDigits(int n)
+{
+    int d = 1;
+
+    while (n >= 10)
+    {
+        n /= 10;
+        d++;
+    }
+
+    return d;
+}
+
+// Baris petunjuk di bawah log: "LOG 1-9/29  [W/S/panah/roda]".
+static void syncDrawScrollStatus(int row, int offset, int rows)
+{
+    if (row < 0 || row >= 25)
         return;
 
     for (int c = 42; c < 80; c++)
-        console.putCell(syncLogRow, c, ' ', CLR_WHITE);
+        console.putCell(row, c, ' ', CLR_WHITE);
 
-    console.writeAt(syncLogRow, 42, "[MUTEX]", CLR_RED);
+    int first = offset + 1;
+    int last = offset + rows;
+    int col = 42;
 
-    if (event == MUTEX_EVENT_WAIT)
-        console.writeAt(syncLogRow, 51, "WAIT", CLR_WHITE);
-    else if (event == MUTEX_EVENT_LOCK)
-        console.writeAt(syncLogRow, 51, "LOCK", CLR_WHITE);
-    else if (event == MUTEX_EVENT_UNLOCK)
-        console.writeAt(syncLogRow, 51, "UNLOCK", CLR_WHITE);
+    console.writeAt(row, col, "LOG ", CLR_RED);
+    col += 4;
 
-    syncLogRow++;
+    writeNumberAt(row, col, first, CLR_WHITE);
+    col += syncDigits(first);
+
+    console.putCell(row, col++, '-', CLR_WHITE);
+
+    writeNumberAt(row, col, last, CLR_WHITE);
+    col += syncDigits(last);
+
+    console.putCell(row, col++, '/', CLR_WHITE);
+
+    writeNumberAt(row, col, syncLogCount, CLR_WHITE);
+    col += syncDigits(syncLogCount);
+
+    console.writeAt(row, col + 2, "[W/S/panah/roda]", CLR_WHITE);
+
+    if (console.historyRows() > 0)
+        console.writeAt(row, col + 19, "L=layar", CLR_WHITE);
+}
+
+// Salinan layar saat pengujian selesai (untuk scrollback layar penuh).
+static u16 syncLive[25 * 80];
+
+// Menggambar 25 baris mulai dari baris virtual `top`
+// (baris 0..riwayat-1 = riwayat, sesudahnya = layar terakhir).
+static void syncRenderScreen(int top, int hist)
+{
+    for (int r = 0; r < 25; r++)
+    {
+        int v = top + r;
+
+        for (int c = 0; c < 80; c++)
+        {
+            u16 cell;
+
+            if (v < hist)
+                cell = console.historyCell(v, c);
+            else
+                cell = syncLive[(v - hist) * 80 + c];
+
+            console.setCell(r, c, cell);
+        }
+    }
+}
+
+static void syncDrawScreenHint(int top, int hist)
+{
+    for (int c = 42; c < 80; c++)
+        console.putCell(24, c, ' ', CLR_WHITE);
+
+    int col = 42;
+
+    console.writeAt(24, col, "LAYAR ", CLR_RED);
+    col += 6;
+
+    writeNumberAt(24, col, top + 1, CLR_WHITE);
+    col += syncDigits(top + 1);
+
+    console.putCell(24, col++, '/', CLR_WHITE);
+
+    writeNumberAt(24, col, hist + 1, CLR_WHITE);
+    col += syncDigits(hist + 1);
+
+    console.writeAt(24, col + 1, "L=log", CLR_WHITE);
+}
+
+// Pengganti "tekan tombol apa saja": layar bisa di-scroll penuh (input dan
+// hasil) dengan roda mouse, panah atas/bawah, atau W/S. Tombol L berpindah
+// ke mode scroll panel log. Tombol lain berarti kembali.
+static void syncWaitWithScroll()
+{
+    int hist = console.historyRows();
+
+    if (hist == 0 && syncLogCount <= SYNC_LOG_VISIBLE)
+    {
+        keyboard.getChar();
+        return;
+    }
+
+    for (int r = 0; r < 25; r++)
+        for (int c = 0; c < 80; c++)
+            syncLive[r * 80 + c] = console.cellAt(r, c);
+
+    // Posisi panel log pada layar terakhir.
+    int logTop = SYNC_LOG_FIRST_ROW - (console.scrolls() - syncLogScrollBase);
+    int logRows = SYNC_LOG_VISIBLE;
+
+    if (logTop < 0)
+        logTop = 0;
+
+    if (logTop + logRows > 25)
+        logRows = 25 - logTop;
+
+    bool logPossible = (logRows >= 1 && syncLogCount > logRows);
+    int logMax = syncLogCount - logRows;
+    int logOffset = 0;
+
+    int top = hist;       // mode layar: mulai dari bawah (layar terakhir)
+    bool logMode = false; // false = scroll layar, true = scroll panel log
+
+    if (hist > 0)
+        syncDrawScreenHint(top, hist);
+    else if (logPossible)
+    {
+        logMode = true;
+        syncDrawScrollStatus(logTop + logRows, logOffset, logRows);
+    }
+
+    while (true)
+    {
+        char ch = 0;
+        bool pressed = keyboard.tryGetChar(&ch);
+
+        int delta = 0;
+        int part = 0;
+
+        // Arah roda mouse dibalik: putar ke bawah = turun, ke atas = naik.
+        if (ps2Mouse.takeScroll(&part))
+            delta -= part;
+
+        if (keyboard.takeArrow(&part))
+            delta += part;
+
+        if (pressed)
+        {
+            if (ch == 'w' || ch == 'W')
+                delta -= 1;
+            else if (ch == 's' || ch == 'S')
+                delta += 1;
+            else if ((ch == 'l' || ch == 'L') && hist > 0 && logPossible)
+            {
+                logMode = !logMode;
+
+                // Kembalikan layar terakhir, lalu gambar petunjuk mode baru.
+                syncRenderScreen(hist, hist);
+
+                if (logMode)
+                {
+                    syncRenderWindow(logTop, logRows, logOffset);
+                    syncDrawScrollStatus(logTop + logRows, logOffset, logRows);
+                }
+                else
+                {
+                    top = hist;
+                    syncDrawScreenHint(top, hist);
+                }
+
+                continue;
+            }
+            else
+                return;
+        }
+
+        if (delta == 0)
+            continue;
+
+        if (logMode)
+        {
+            int next = logOffset + delta;
+
+            if (next < 0)
+                next = 0;
+
+            if (next > logMax)
+                next = logMax;
+
+            if (next != logOffset)
+            {
+                logOffset = next;
+                syncRenderWindow(logTop, logRows, logOffset);
+                syncDrawScrollStatus(logTop + logRows, logOffset, logRows);
+            }
+        }
+        else
+        {
+            int next = top + delta;
+
+            if (next < 0)
+                next = 0;
+
+            if (next > hist)
+                next = hist;
+
+            if (next != top)
+            {
+                top = next;
+                syncRenderScreen(top, hist);
+                syncDrawScreenHint(top, hist);
+            }
+        }
+    }
 }
 
 // ============================================================
@@ -1351,7 +1729,8 @@ static void runSynchronizationTest()
         return;
     }
 
-    syncLogRow = 15;
+    syncLogRow = SYNC_LOG_FIRST_ROW;
+    syncLogCount = 0;
     syncMonitorAktif = true;
 
     // Aktifkan pencatatan perubahan status thread.
@@ -1896,7 +2275,7 @@ static void systemTestingMenu()
             runSynchronizationTest();
 
             console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
+            syncWaitWithScroll();
         }
         else if (choice == '0')
         {
