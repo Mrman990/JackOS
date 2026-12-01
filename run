@@ -99,10 +99,23 @@ if [ "$1" = "JACK_OS" ]; then
     fi
 
     # --------------------------------------------------------
-    # [7/8] LOADER
+    # [7/9] PREEMPTIVE SCHEDULER (PIT -> IRQ0 -> context switch)
     # --------------------------------------------------------
 
-    echo "[7/8] Mengompilasi loader.s..."
+    echo "[7/9] Mengompilasi preempt.c..."
+
+    clang --target=i686-elf -ffreestanding -fno-asynchronous-unwind-tables -fno-stack-protector -c kernel/process/preempt.c -o preempt.o
+
+    if [ $? -ne 0 ]; then
+        echo "Error: Kompilasi preemptive scheduler gagal!"
+        exit 1
+    fi
+
+    # --------------------------------------------------------
+    # [8/9] LOADER
+    # --------------------------------------------------------
+
+    echo "[8/9] Mengompilasi loader.s..."
 
     clang --target=i686-elf -c loader/loader.s -o loader.o
 
@@ -112,12 +125,12 @@ if [ "$1" = "JACK_OS" ]; then
     fi
 
     # --------------------------------------------------------
-    # [8/8] LINKING
+    # [9/9] LINKING
     # --------------------------------------------------------
 
-    echo "[8/8] Melakukan linking ke kernel.bin..."
+    echo "[9/9] Melakukan linking ke kernel.bin..."
 
-    ld.lld -m elf_i386 -T linker/linker.ld -o kernel.bin loader.o kernel.o kmalloc.o memory.o thread.o scheduler.o mutex.o
+    ld.lld -m elf_i386 -T linker/linker.ld -o kernel.bin loader.o kernel.o kmalloc.o memory.o thread.o scheduler.o mutex.o preempt.o
 
     if [ $? -ne 0 ]; then
         echo "Error: Linking gagal!"

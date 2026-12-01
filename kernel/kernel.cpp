@@ -677,6 +677,7 @@ static void storageMonitorVisualDelay();
 
 #include "process/process.h"
 #include "process/mutex.h"
+#include "process/preempt.h"
 
 #include "Protection/protection.h"
 #include "ramdisk/ramdisk.h"
@@ -827,6 +828,12 @@ static void printResult(const char *message, bool success)
     console.print(
         success ? " : OK\n" : " : GAGAL\n",
         success ? CLR_WHITE : CLR_RED);
+}
+
+// Jalur keluaran pengujian preemptive ke console (tanpa mengubah UI existing).
+static void printPreempt(const char *text)
+{
+    console.print(text);
 }
 
 // ============================================================
@@ -2396,6 +2403,7 @@ static void systemTestingMenu()
         console.print("[4] Hapus Storage\n", CLR_WHITE);
         console.print("[5] Developer JACK OS\n", CLR_WHITE);
         console.print("[6] Deadlock Demo\n", CLR_WHITE);
+        console.print("[7] Penjadwalan CPU Preemptive\n", CLR_WHITE);
         console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
 
         console.print("\nPilih menu: ", CLR_WHITE);
@@ -2458,6 +2466,25 @@ static void systemTestingMenu()
         else if (choice == '6')
         {
             runDeadlockDemo();
+
+            console.print("\nTekan tombol apa saja untuk kembali...");
+            keyboard.getChar();
+        }
+        else if (choice == '7')
+        {
+            console.clear();
+
+            console.writeAt(
+                0, 0,
+                "========== PENJADWALAN CPU PREEMPTIVE ==========",
+                CLR_RED);
+            console.writeAt(
+                1, 0,
+                "Round Robin: PIT IRQ0 -> context switch -> iret",
+                CLR_WHITE);
+            console.setCursor(3, 0);
+
+            preempt_test_run(printPreempt);
 
             console.print("\nTekan tombol apa saja untuk kembali...");
             keyboard.getChar();
