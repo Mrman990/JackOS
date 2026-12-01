@@ -2310,6 +2310,76 @@ static void processThreadMenu()
 }
 
 // ============================================================
+// DEADLOCK DEMO
+// ============================================================
+
+static void runDeadlockDemo()
+{
+    console.clear();
+
+    console.print("========== DEADLOCK DEMO ==========\n", CLR_RED);
+
+    console.print("\nSkenario: Transaksi dan Laporan\n", CLR_WHITE);
+
+    console.print("\n[Thread A] Memulai proses transaksi data...\n", CLR_WHITE);
+    console.print("[Thread B] Memulai proses pembuatan laporan...\n", CLR_WHITE);
+
+    console.print("\n========== PROSES THREAD ==========\n", CLR_RED);
+
+    console.print("\nThread A:\n", CLR_WHITE);
+    console.print("- Mengakses Data Transaksi\n", CLR_WHITE);
+    console.print("- Mengunci Resource 1\n", CLR_WHITE);
+    console.print("- Membutuhkan Resource 2\n", CLR_RED);
+
+    console.print("\nThread B:\n", CLR_WHITE);
+    console.print("- Mengakses Data Laporan\n", CLR_WHITE);
+    console.print("- Mengunci Resource 2\n", CLR_WHITE);
+    console.print("- Membutuhkan Resource 1\n", CLR_RED);
+
+    console.print("\n========== STATUS RESOURCE ==========\n", CLR_RED);
+    console.print("Resource 1 : Locked oleh Thread A\n", CLR_WHITE);
+    console.print("Resource 2 : Locked oleh Thread B\n", CLR_WHITE);
+
+    console.print("\n========== STATUS THREAD ==========\n", CLR_RED);
+    console.print("Thread A : WAITING - Menunggu Resource 2\n", CLR_WHITE);
+    console.print("Thread B : WAITING - Menunggu Resource 1\n", CLR_WHITE);
+
+    console.print("\n========== DEADLOCK ==========\n", CLR_RED);
+
+    console.print(
+        "Thread A tidak dapat melanjutkan transaksi.\n",
+        CLR_WHITE);
+
+    console.print(
+        "Thread B tidak dapat melanjutkan laporan.\n",
+        CLR_WHITE);
+
+    console.print(
+        "Keduanya saling menunggu resource.\n",
+        CLR_WHITE);
+
+    console.print(
+        "Terjadi kondisi DEADLOCK!\n",
+        CLR_RED);
+
+    console.print("\n========== PENJELASAN ==========\n", CLR_RED);
+
+    console.print(
+        "Deadlock terjadi ketika thread saling menunggu\n",
+        CLR_WHITE);
+
+    console.print(
+        "resource yang sedang dikuasai thread lainnya,\n",
+        CLR_WHITE);
+
+    console.print(
+        "sehingga kedua proses tidak dapat dilanjutkan.\n",
+        CLR_WHITE);
+
+    console.print("\nDemo ini merupakan simulasi terkontrol.\n", CLR_WHITE);
+}
+
+// ============================================================
 // SYSTEM & TESTING MENU
 // ============================================================
 
@@ -2324,7 +2394,8 @@ static void systemTestingMenu()
         console.print("[2] Memory Management\n", CLR_WHITE);
         console.print("[3] Synchronization Test\n", CLR_WHITE);
         console.print("[4] Hapus Storage\n", CLR_WHITE);
-        console.print("[5] Developer JACK 0S\n", CLR_WHITE);
+        console.print("[5] Developer JACK OS\n", CLR_WHITE);
+        console.print("[6] Deadlock Demo\n", CLR_WHITE);
         console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
 
         console.print("\nPilih menu: ", CLR_WHITE);
@@ -2370,7 +2441,7 @@ static void systemTestingMenu()
             console.print("\nTekan tombol apa saja untuk kembali...");
             keyboard.getChar();
         }
-        if (choice == '5')
+        else if (choice == '5')
         {
             console.clear();
             console.print(
@@ -2381,6 +2452,13 @@ static void systemTestingMenu()
             console.print("Carenitha Khairunnisa Setyawati       |  11251046\n", CLR_WHITE);
             console.print("Endrawan Radhitya Ramadhani Saputra   |  11251024\n", CLR_WHITE);
             console.print("Huwaiza Ahmad AzfA                    |  11251094\n", CLR_WHITE);
+            console.print("\nTekan tombol apa saja untuk kembali...");
+            keyboard.getChar();
+        }
+        else if (choice == '6')
+        {
+            runDeadlockDemo();
+
             console.print("\nTekan tombol apa saja untuk kembali...");
             keyboard.getChar();
         }
