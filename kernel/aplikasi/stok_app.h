@@ -317,7 +317,7 @@ static void stokMenuLihat()
     // Petunjuk penggunaan.
     sys_write_at(
         13, 2,
-        "Scroll: mouse wheel    ESC: kembali",
+        "Panah/roda: scroll   ESC: kembali",
         CLR_WHITE);
 
     shellMonitorSetState(SHELL_MONITOR_WAITING);
@@ -365,7 +365,36 @@ static void stokMenuLihat()
 
                 sys_write_at(
                     13, 2,
-                    "Scroll: mouse wheel    ESC: kembali",
+                    "Panah/roda: scroll   ESC: kembali",
+                    CLR_WHITE);
+            }
+        }
+
+        // Panah atas/bawah juga bisa menggeser daftar.
+        int arrowDelta = 0;
+
+        if (sys_keyboard_take_arrow(&arrowDelta) && totalItems > 9)
+        {
+            int newOffset = offset + arrowDelta;
+            int maxOffset = totalItems - 9;
+
+            if (newOffset < 0)
+                newOffset = 0;
+
+            if (newOffset > maxOffset)
+                newOffset = maxOffset;
+
+            if (newOffset != offset)
+            {
+                offset = newOffset;
+
+                sys_list_items_panel(
+                    offset,
+                    &totalItems);
+
+                sys_write_at(
+                    13, 2,
+                    "Panah/roda: scroll   ESC: kembali",
                     CLR_WHITE);
             }
         }
@@ -426,7 +455,7 @@ static void stokMenuUbah()
 
     sys_list_items_panel();
 
-    stokAsk("ID barang (0001) : ", idTxt, sizeof(idTxt));
+    stokAsk("ID barang        : ", idTxt, sizeof(idTxt));
     stokAsk("Jumlah stok baru : ", stokTxt, sizeof(stokTxt));
 
     long id, stok;
@@ -459,7 +488,7 @@ static void stokMenuHapus()
 
     sys_list_items_panel();
 
-    stokAsk("ID barang (0001) : ", idTxt, sizeof(idTxt));
+    stokAsk("ID barang        : ", idTxt, sizeof(idTxt));
 
     long id;
 
@@ -490,6 +519,96 @@ static void stokMenuHapus()
     stokPrint(" dihapus.\n", CLR_WHITE);
 }
 
+// ================= MENU NAVIGASI PANAH =================
+
+static void stokMenuBersihkanBaris(int row)
+{
+    char kosong[40];
+
+    for (int i = 0; i < 39; i++)
+        kosong[i] = ' ';
+
+    kosong[39] = '\0';
+
+    sys_write_at(row, 0, kosong, CLR_WHITE);
+}
+
+static void stokMenuGambarItem(int row, const char *label, bool selected)
+{
+    stokMenuBersihkanBaris(row);
+
+    if (selected)
+        sys_write_at(row, 0, ">", CLR_RED);
+
+    sys_write_at(
+        row, 2,
+        label,
+        selected ? CLR_MENU_SELECTED : CLR_WHITE);
+}
+
+// Menu aplikasi stok: panah atas/bawah untuk memilih, Enter untuk OK.
+// Angka tidak lagi dipakai sebagai input pilihan.
+static char stokPilihMenu()
+{
+    static const char *labels[] = {
+        "Lihat daftar barang",
+        "Tambah barang",
+        "Ubah jumlah stok",
+        "Hapus barang",
+        "Simpan data",
+        "Keluar"};
+
+    static const char keys[] = {'1', '2', '3', '4', '5', '0'};
+
+    const int jumlah = 6;
+    int sel = 0;
+
+    sys_keyboard_clear_arrows();
+
+    for (int i = 0; i < jumlah; i++)
+        stokMenuGambarItem(15 + i, labels[i], i == sel);
+
+    // Shell sedang menunggu pilihan pengguna.
+    shellMonitorSetState(SHELL_MONITOR_WAITING);
+
+    while (true)
+    {
+        int delta = 0;
+
+        if (sys_keyboard_take_arrow(&delta))
+        {
+            int prev = sel;
+
+            sel = (sel + delta) % jumlah;
+
+            if (sel < 0)
+                sel += jumlah;
+
+            if (sel != prev)
+            {
+                stokMenuGambarItem(15 + prev, labels[prev], false);
+                stokMenuGambarItem(15 + sel, labels[sel], true);
+            }
+        }
+
+        char ch = 0;
+
+        if (sys_try_getchar(&ch) && ch == '\n')
+        {
+            // Output aksi berikutnya mulai di bawah menu.
+            stokRow = 22;
+            stokCol = 2;
+
+            shellMonitorSetState(SHELL_MONITOR_READY);
+            shellMonitorSetState(SHELL_MONITOR_RUNNING);
+
+            return keys[sel];
+        }
+
+        yield();
+    }
+}
+
 // ================= MENU APLIKASI =================
 static void runStokApp()
 {
@@ -501,8 +620,6 @@ static void runStokApp()
     stokAdaPesanTolak = false;
 
     stokPrint("=== APLIKASI STOK BARANG ===\n", CLR_RED);
-
-    char pilih[8];
 
     // Pesan penyimpanan sementara.
     const char *pesanSimpan = nullptr;
@@ -537,26 +654,12 @@ static void runStokApp()
             stokAdaPesanTolak = false;
         }
 
-        // Menu dimulai dari baris 15.
-        stokRow = 15;
-        stokCol = 2;
-
-        stokPrint("1. Lihat daftar barang\n", CLR_WHITE);
-        stokPrint("2. Tambah barang\n", CLR_WHITE);
-        stokPrint("3. Ubah jumlah stok\n", CLR_WHITE);
-        stokPrint("4. Hapus barang\n", CLR_WHITE);
-        stokPrint("5. Simpan data\n", CLR_WHITE);
-        stokPrint("0. Keluar\n", CLR_WHITE);
-
-        stokPrint("Pilih> ", CLR_WHITE);
-        stokAsk("", pilih, sizeof(pilih));
-
-        if (pilih[1] != '\0')
-            pilih[0] = '?';
+        // Menu dimulai dari baris 15 dan dipilih dengan panah + Enter.
+        char pilih = stokPilihMenu();
 
         // Pesan simpan dihapus ketika pengguna memilih
         // operasi selain simpan.
-        if (pilih[0] != '5')
+        if (pilih != '5')
         {
             pesanSimpan = nullptr;
 
@@ -566,7 +669,7 @@ static void runStokApp()
                 CLR_WHITE);
         }
 
-        switch (pilih[0])
+        switch (pilih)
         {
         case '1':
             stokMenuLihat();

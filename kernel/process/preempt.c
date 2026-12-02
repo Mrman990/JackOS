@@ -8,20 +8,25 @@
  *   berikutnya (melingkar), lalu assembly me-load ESP thread itu dan `iret`.
  *   `iret` memulihkan EIP thread baru = context switch yang sesungguhnya.
  *
- * Pengujian memakai dua thread spin A/B yang TIDAK memanggil yield().
- * Karena kuantum 5 tick, jejaknya harus AAAAA BBBBB AAAAA BBBBB ...
- * Modul ini tidak menyentuh UI: semua teks dikirim lewat callback print.
+ * Pengujian memakai thread spin A/B/C yang TIDAK memanggil yield().
+ * Live trace ditulis langsung ke baris VGA khusus saat tick berjalan,
+ * sehingga pergantian terlihat real-time, bukan hasil printf di akhir.
+ * Modul ini tidak menyentuh cursor console utama.
  */
 
 #include "preempt.h"
 #include <stdint.h>
 
-#define PIT_BASE_HZ   1193182u
-#define TIMER_HZ      100u
-#define QUANTUM_TICKS 5u                 /* 5 x 10 ms = 50 ms */
-#define SPIN_TICKS    15u                /* 150 ms CPU per thread */
-#define TRACE_MAX     64u
-#define STACK_SIZE    8192u
+#define PIT_BASE_HZ        1193182u
+#define TIMER_HZ           100u
+#define QUANTUM_MIN        1u
+#define QUANTUM_MAX        10u
+#define THREADS_MIN        2u
+#define THREADS_MAX        3u
+#define SLICES_PER_THREAD  4u
+#define TRACE_MAX          160u
+#define DISPLAY_MAX        60u
+#define STACK_SIZE         8192u
 
 #define PIC1_CMD 0x20
 #define PIC1_DAT 0x21
@@ -121,20 +126,25 @@ typedef enum
     PSTATE_TERMINATED
 } pstate_t;
 
+#define STATE_LOG_MAX 48u
+
 typedef struct pthread
 {
     char ch;
     volatile uint32_t cpu_ticks; /* diubah IRQ0, dibaca thread */
+    volatile uint32_t work;      /* pekerjaan thread, bertambah di loop */
     uint32_t slice;
     uint32_t switches;
     pstate_t state;
+    char state_log[STATE_LOG_MAX];
+    uint32_t state_log_len;
     uint8_t stack[STACK_SIZE] __attribute__((aligned(16)));
     uint32_t esp;
     struct pthread *next;
     void (*entry)(struct pthread *);
 } pthread_t;
 
-static pthread_t threads[2];
+static pthread_t threads[THREADS_MAX];
 static pthread_t *current_thread = 0;
 static pthread_t *queue_head = 0;
 static pthread_t *queue_tail = 0;
@@ -144,6 +154,74 @@ static char trace[TRACE_MAX];
 static uint32_t trace_count = 0;
 static char dispatch_log[TRACE_MAX];
 static uint32_t dispatch_count = 0;
+
+/* Konfigurasi per pengujian. */
+static uint32_t cfg_threads = 2;
+static uint32_t cfg_quantum = 5;
+static uint32_t cfg_spin_ticks = 20;
+static int cfg_disable_preempt = 0;
+
+/* Baris VGA untuk live trace (tidak memakai cursor console). */
+static int rt_isr_row = 20;
+static int rt_thread_row = 21;
+static uint32_t rt_col[25];
+
+/* ------------------------------------------------------------------ */
+/* Live trace ke VGA (real-time, saat tick berjalan)                   */
+/* ------------------------------------------------------------------ */
+
+#define VGA_TEXT ((volatile uint16_t *)0xB8000)
+
+static void rt_cell(int row, int col, char ch)
+{
+    if (row < 0 || row >= 25 || col < 0 || col >= 80)
+        return;
+
+    VGA_TEXT[row * 80 + col] = (uint16_t)(uint8_t)ch | 0x0F00u;
+}
+
+static void rt_clear_row(int row)
+{
+    if (row < 0 || row >= 25)
+        return;
+
+    for (int c = 0; c < 80; c++)
+        rt_cell(row, c, ' ');
+
+    rt_col[row] = 0;
+}
+
+static void rt_puts(int row, const char *s)
+{
+    if (row < 0 || row >= 25)
+        return;
+
+    while (*s)
+    {
+        rt_cell(row, (int)rt_col[row], *s++);
+        rt_col[row]++;
+    }
+}
+
+static void rt_put(int row, char ch)
+{
+    if (row < 0 || row >= 25)
+        return;
+
+    if (rt_col[row] < 80)
+    {
+        rt_cell(row, (int)rt_col[row], ch);
+        rt_col[row]++;
+    }
+}
+
+static void rt_begin(int isr_row, int thread_row)
+{
+    rt_clear_row(isr_row);
+    rt_clear_row(thread_row);
+    rt_puts(isr_row, "IRQ0   : ");
+    rt_puts(thread_row, "THREAD : ");
+}
 
 /* ------------------------------------------------------------------ */
 /* IDT + PIC + PIT                                                     */
@@ -248,6 +326,44 @@ static void remove_timer(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Status thread + log transisi                                        */
+/* ------------------------------------------------------------------ */
+
+static char state_letter(pstate_t s)
+{
+    switch (s)
+    {
+    case PSTATE_NEW:
+        return 'N';
+    case PSTATE_READY:
+        return 'R';
+    case PSTATE_RUNNING:
+        return 'U';
+    case PSTATE_TERMINATED:
+        return 'T';
+    }
+
+    return '?';
+}
+
+static void set_state(pthread_t *t, pstate_t s)
+{
+    if (!t || t->state == s)
+        return;
+
+    t->state = s;
+
+    if (t->state_log_len < STATE_LOG_MAX - 2)
+    {
+        if (t->state_log_len > 0)
+            t->state_log[t->state_log_len++] = '>';
+
+        t->state_log[t->state_log_len++] = state_letter(s);
+        t->state_log[t->state_log_len] = '\0';
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Queue + context switch                                              */
 /* ------------------------------------------------------------------ */
 
@@ -309,11 +425,16 @@ uint32_t preempt_dispatch(uint32_t frame_esp)
             if (trace_count < TRACE_MAX)
                 trace[trace_count++] = t->ch;
 
+            /* Live trace: ditulis saat tick benar-benar terjadi. */
+            rt_put(rt_isr_row, t->ch);
+
             /* Preemption terjadi di sini, tanpa yield() dari thread. */
-            if (t->slice >= QUANTUM_TICKS && t->cpu_ticks < SPIN_TICKS)
+            if (!cfg_disable_preempt &&
+                t->slice >= cfg_quantum &&
+                t->cpu_ticks < cfg_spin_ticks)
             {
                 t->slice = 0;
-                t->state = PSTATE_READY;
+                set_state(t, PSTATE_READY);
                 enqueue(t);
                 current_thread = 0;
             }
@@ -323,7 +444,7 @@ uint32_t preempt_dispatch(uint32_t frame_esp)
             /* Thread selesai (TERMINATED) tidak masuk queue lagi. */
             if (t->state == PSTATE_RUNNING)
             {
-                t->state = PSTATE_READY;
+                set_state(t, PSTATE_READY);
                 enqueue(t);
             }
             current_thread = 0;
@@ -341,14 +462,17 @@ uint32_t preempt_dispatch(uint32_t frame_esp)
     if (!current_thread)
         return idle_esp;
 
-    current_thread->state = PSTATE_RUNNING;
+    set_state(current_thread, PSTATE_RUNNING);
 
     /* Hitung hanya pergantian thread yang benar-benar terjadi. */
     if (current_thread != previous)
     {
         current_thread->switches++;
+
         if (dispatch_count < TRACE_MAX)
             dispatch_log[dispatch_count++] = current_thread->ch;
+
+        rt_put(rt_isr_row, '|');
     }
 
     return current_thread->esp; /* assembly akan `iret` ke thread ini */
@@ -360,10 +484,20 @@ uint32_t preempt_dispatch(uint32_t frame_esp)
 
 static void spinner(pthread_t *t)
 {
-    /*_loop sengaja tanpa yield(): hanya menunggu sampai kuantum CPU
+    uint32_t last_tick = t->cpu_ticks;
+
+    /* Loop sengaja tanpa yield(): hanya menunggu sampai kuantum CPU
        terkumpul dari IRQ0. Tidak ada printf di sini. */
-    while (t->cpu_ticks < SPIN_TICKS)
+    while (t->cpu_ticks < cfg_spin_ticks)
     {
+        t->work++;
+
+        /* Live trace yang ditulis oleh thread itu sendiri. */
+        if (t->cpu_ticks != last_tick)
+        {
+            last_tick = t->cpu_ticks;
+            rt_put(rt_thread_row, t->ch);
+        }
     }
 }
 
@@ -376,8 +510,9 @@ static void preempt_trampoline(void)
 
     /* Selesai: matikan interrupt, tandai TERMINATED, lalu paksa switch. */
     cli();
+
     if (current_thread)
-        current_thread->state = PSTATE_TERMINATED;
+        set_state(current_thread, PSTATE_TERMINATED);
 
     /* int 0x21 tetap masuk walaupun IF = 0 (interrupt gate software). */
     __asm__ __volatile__("int $0x21");
@@ -487,50 +622,128 @@ static void sb_emit(sb_t *b, preempt_print_fn print)
     serial_puts(b->buf);
 }
 
-static const char *state_name(pstate_t s)
+static void sb_trace(sb_t *b, const char *src, uint32_t count)
 {
-    switch (s)
-    {
-    case PSTATE_NEW:
-        return "NEW";
-    case PSTATE_READY:
-        return "READY";
-    case PSTATE_RUNNING:
-        return "RUNNING";
-    case PSTATE_TERMINATED:
-        return "TERMINATED";
-    }
-    return "?";
+    uint32_t shown = count < DISPLAY_MAX ? count : DISPLAY_MAX;
+
+    for (uint32_t i = 0; i < shown; i++)
+        sb_char(b, src[i]);
+
+    if (count > shown)
+        sb_str(b, "...");
 }
 
-/* Jejak harus bergantian per kuantum: AAAAA BBBBB AAAAA BBBBB ... */
+/* Jejak harus bergantian per kuantum: AAAA BBBB AAAA BBBB ... */
 static int verify_pattern(void)
 {
-    if (trace_count != 2u * SPIN_TICKS)
+    uint32_t total = cfg_threads * cfg_spin_ticks;
+
+    if (trace_count != total)
         return 0;
 
     for (uint32_t i = 0; i < trace_count; i++)
     {
-        char expected = ((i / QUANTUM_TICKS) % 2u == 0) ? 'A' : 'B';
-        if (trace[i] != expected)
+        uint32_t idx = cfg_disable_preempt
+                           ? (i / cfg_spin_ticks)
+                           : ((i / cfg_quantum) % cfg_threads);
+
+        if (idx >= cfg_threads || trace[i] != (char)('A' + idx))
             return 0;
     }
 
-    if (threads[0].switches < 2 || threads[1].switches < 2)
-        return 0;
-
     return 1;
+}
+
+static void print_thread_values(
+    sb_t *b,
+    const char *label,
+    preempt_print_fn print,
+    int show_ticks)
+{
+    sb_reset(b);
+    sb_str(b, label);
+
+    for (uint32_t i = 0; i < cfg_threads; i++)
+    {
+        if (i > 0)
+            sb_str(b, ", ");
+
+        sb_char(b, threads[i].ch);
+        sb_str(b, "=");
+
+        if (show_ticks)
+            sb_num(b, threads[i].cpu_ticks);
+        else
+            sb_num(b, threads[i].switches);
+    }
+
+    if (!show_ticks)
+    {
+        uint32_t total = 0;
+
+        for (uint32_t i = 0; i < cfg_threads; i++)
+            total += threads[i].switches;
+
+        sb_str(b, " (total ");
+        sb_num(b, total);
+        sb_str(b, ")");
+    }
+
+    sb_str(b, "\n");
+    sb_emit(b, print);
 }
 
 /* ------------------------------------------------------------------ */
 /* Entry point dipanggil menu (lihat kernel.cpp)                      */
 /* ------------------------------------------------------------------ */
 
-void preempt_test_run(preempt_print_fn print)
+void preempt_test_run(
+    preempt_print_fn print,
+    unsigned int thread_count,
+    unsigned int quantum_ticks,
+    int disable_preempt)
 {
     sb_t line;
     uint32_t start;
+    uint32_t timeout;
     int passed;
+
+    /* Validasi konfigurasi dari input pengguna. */
+    cfg_threads = thread_count;
+    if (cfg_threads < THREADS_MIN)
+        cfg_threads = THREADS_MIN;
+    if (cfg_threads > THREADS_MAX)
+        cfg_threads = THREADS_MAX;
+
+    cfg_quantum = quantum_ticks;
+    if (cfg_quantum < QUANTUM_MIN)
+        cfg_quantum = QUANTUM_MIN;
+    if (cfg_quantum > QUANTUM_MAX)
+        cfg_quantum = QUANTUM_MAX;
+
+    cfg_spin_ticks = cfg_quantum * SLICES_PER_THREAD;
+    cfg_disable_preempt = disable_preempt ? 1 : 0;
+
+    if (cfg_disable_preempt)
+    {
+        rt_isr_row = 22;
+        rt_thread_row = 23;
+        rt_clear_row(rt_isr_row);
+        rt_clear_row(rt_thread_row);
+    }
+    else
+    {
+        rt_isr_row = 20;
+        rt_thread_row = 21;
+
+        /* Bersihkan seluruh area live trace dari pengujian sebelumnya. */
+        rt_clear_row(20);
+        rt_clear_row(21);
+        rt_clear_row(22);
+        rt_clear_row(23);
+    }
+
+    rt_begin(rt_isr_row, rt_thread_row);
 
     serial_init();
     install_timer();
@@ -545,94 +758,152 @@ void preempt_test_run(preempt_print_fn print)
     current_thread = 0;
     preempt_reason = 0;
 
-    for (int i = 0; i < 2; i++)
+    for (uint32_t i = 0; i < cfg_threads; i++)
     {
         pthread_t *t = &threads[i];
 
-        t->ch = (i == 0) ? 'A' : 'B';
+        t->ch = (char)('A' + i);
         t->cpu_ticks = 0;
+        t->work = 0;
         t->slice = 0;
         t->switches = 0;
-        t->state = PSTATE_NEW;
         t->next = 0;
         t->entry = spinner;
+        t->state = PSTATE_NEW;
+        t->state_log[0] = 'N';
+        t->state_log[1] = '\0';
+        t->state_log_len = 1;
         init_stack(t);
-        enqueue(t); /* NEW -> READY, masuk Ready Queue */
+
+        /* NEW -> READY, masuk Ready Queue. */
+        set_state(t, PSTATE_READY);
+        enqueue(t);
     }
 
     start = ticks;
     sti();
 
     /* Shell menunggu dengan HLT; IRQ0 yang membangunkan dan menggilir CPU. */
-    while (!(threads[0].state == PSTATE_TERMINATED &&
-             threads[1].state == PSTATE_TERMINATED) &&
-           (ticks - start) < 500u)
+    timeout = cfg_threads * cfg_spin_ticks + 100u;
+
+    while ((ticks - start) < timeout)
     {
+        int done = 1;
+
+        for (uint32_t i = 0; i < cfg_threads; i++)
+        {
+            if (threads[i].state != PSTATE_TERMINATED)
+            {
+                done = 0;
+                break;
+            }
+        }
+
+        if (done)
+            break;
+
         __asm__ __volatile__("hlt");
     }
 
     cli();
 
     /* Timeout pengaman: jangan sampai menu menggantung. */
-    for (int i = 0; i < 2; i++)
+    for (uint32_t i = 0; i < cfg_threads; i++)
         if (threads[i].state != PSTATE_TERMINATED)
-            threads[i].state = PSTATE_TERMINATED;
+            set_state(&threads[i], PSTATE_TERMINATED);
 
     remove_timer();
     sti();
     passed = verify_pattern();
 
-    sb_reset(&line);
-    sb_str(&line, "=== PENGUJIAN CPU PREEMPTIVE (ROUND ROBIN) ===\n");
-    sb_emit(&line, print);
+    if (!cfg_disable_preempt)
+    {
+        sb_reset(&line);
+        sb_str(&line, "=== PENGUJIAN CPU PREEMPTIVE (ROUND ROBIN) ===\n");
+        sb_emit(&line, print);
 
-    sb_reset(&line);
-    sb_str(&line, "PIT 100 Hz | kuantum 5 tick = 50 ms | 2 thread tanpa yield()\n");
-    sb_emit(&line, print);
+        sb_reset(&line);
+        sb_str(&line, "PIT 100 Hz | kuantum ");
+        sb_num(&line, cfg_quantum);
+        sb_str(&line, " tick = ");
+        sb_num(&line, cfg_quantum * 10u);
+        sb_str(&line, " ms | ");
+        sb_num(&line, cfg_threads);
+        sb_str(&line, " thread tanpa yield()\n");
+        sb_emit(&line, print);
 
-    sb_reset(&line);
-    sb_str(&line, "Jejak giliran : ");
-    for (uint32_t i = 0; i < trace_count; i++)
-        sb_char(&line, trace[i]);
-    sb_str(&line, "\n");
-    sb_emit(&line, print);
+        sb_reset(&line);
+        sb_str(&line, "Jejak giliran : ");
+        sb_trace(&line, trace, trace_count);
+        sb_str(&line, "\n");
+        sb_emit(&line, print);
 
-    sb_reset(&line);
-    sb_str(&line, "Dispatch order: ");
-    for (uint32_t i = 0; i < dispatch_count; i++)
-        sb_char(&line, dispatch_log[i]);
-    sb_str(&line, "\n");
-    sb_emit(&line, print);
+        sb_reset(&line);
+        sb_str(&line, "Dispatch order: ");
+        sb_trace(&line, dispatch_log, dispatch_count);
+        sb_str(&line, "\n");
+        sb_emit(&line, print);
 
-    sb_reset(&line);
-    sb_str(&line, "CPU tick      : A=");
-    sb_num(&line, threads[0].cpu_ticks);
-    sb_str(&line, ", B=");
-    sb_num(&line, threads[1].cpu_ticks);
-    sb_str(&line, "\n");
-    sb_emit(&line, print);
+        print_thread_values(&line, "CPU tick      : ", print, 1);
+        print_thread_values(&line, "Context switch: ", print, 0);
 
-    sb_reset(&line);
-    sb_str(&line, "Context switch: A=");
-    sb_num(&line, threads[0].switches);
-    sb_str(&line, ", B=");
-    sb_num(&line, threads[1].switches);
-    sb_str(&line, " (total ");
-    sb_num(&line, threads[0].switches + threads[1].switches);
-    sb_str(&line, ")\n");
-    sb_emit(&line, print);
+        for (uint32_t i = 0; i < cfg_threads; i++)
+        {
+            sb_reset(&line);
+            sb_str(&line, "Transisi ");
+            sb_char(&line, threads[i].ch);
+            sb_str(&line, "    : ");
+            sb_str(&line, threads[i].state_log);
+            sb_str(&line, "\n");
+            sb_emit(&line, print);
+        }
 
-    sb_reset(&line);
-    sb_str(&line, "Status akhir  : A=");
-    sb_str(&line, state_name(threads[0].state));
-    sb_str(&line, ", B=");
-    sb_str(&line, state_name(threads[1].state));
-    sb_str(&line, "\n");
-    sb_emit(&line, print);
+        sb_reset(&line);
+        sb_str(&line, "Status akhir  : ");
 
-    sb_reset(&line);
-    sb_str(&line, passed
-                       ? "HASIL: LULUS - giliran bergantian otomatis via IRQ0 + iret.\n"
-                       : "HASIL: GAGAL - jejak/switch tidak sesuai Round Robin.\n");
-    sb_emit(&line, print);
+        for (uint32_t i = 0; i < cfg_threads; i++)
+        {
+            if (i > 0)
+                sb_str(&line, ", ");
+
+            sb_char(&line, threads[i].ch);
+            sb_str(&line, "=");
+            sb_str(&line, threads[i].state == PSTATE_TERMINATED
+                              ? "TERMINATED"
+                              : "BELUM SELESAI");
+        }
+
+        sb_str(&line, "\n");
+        sb_emit(&line, print);
+
+        sb_reset(&line);
+        sb_str(&line, passed
+                         ? "HASIL: LULUS - giliran bergantian otomatis via IRQ0 + iret.\n"
+                         : "HASIL: GAGAL - jejak/switch tidak sesuai Round Robin.\n");
+        sb_emit(&line, print);
+    }
+    else
+    {
+        sb_reset(&line);
+        sb_str(&line, "\n=== KONTROL: TANPA PREEMPTION ===\n");
+        sb_emit(&line, print);
+
+        sb_reset(&line);
+        sb_str(&line, "PIT tetap tick, tetapi switch otomatis dimatikan.\n");
+        sb_emit(&line, print);
+
+        sb_reset(&line);
+        sb_str(&line, "Jejak kontrol : ");
+        sb_trace(&line, trace, trace_count);
+        sb_str(&line, "\n");
+        sb_emit(&line, print);
+
+        print_thread_values(&line, "Dispatch non-preempt: ", print, 0);
+
+        sb_reset(&line);
+        sb_str(&line, passed
+                         ? "HASIL KONTROL: LULUS - thread berurutan tanpa preemption.\n"
+                         : "HASIL KONTROL: GAGAL - masih ada pergantian otomatis.\n");
+        sb_emit(&line, print);
+    }
 }

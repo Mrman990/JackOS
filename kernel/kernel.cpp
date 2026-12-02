@@ -21,6 +21,27 @@ static inline void outb(u16 port, u8 val)
     __asm__ __volatile__("outb %0, %1" : : "a"(val), "Nd"(port));
 }
 
+// Matikan blink pada VGA attribute controller agar bit 7 atribut warna
+// menjadi intensitas background. Dengan begini background merah terang
+// (0xC0 = latar merah terang, teks hitam) bisa dipakai dan warnanya
+// sama dengan merah terang pada logo.
+static void vgaDisableBlink()
+{
+    inb(0x3DA); // reset flip-flop attribute controller
+    outb(0x3C0, 0x10);
+    u8 mode = inb(0x3C1);
+
+    mode = (u8)(mode & ~0x08); // bit 3 = blink enable
+
+    inb(0x3DA);
+    outb(0x3C0, 0x10);
+    outb(0x3C0, mode);
+
+    // Aktifkan kembali output video (PAS = 1).
+    inb(0x3DA);
+    outb(0x3C0, 0x20);
+}
+
 // ============================================================
 // STRING HELPER
 // ============================================================
@@ -60,6 +81,7 @@ static bool startsWith(const char *s, const char *prefix)
 #define CLR_RED 0x0C
 #define CLR_WHITE 0x0F
 #define CLR_POLE 0x08
+#define CLR_MENU_SELECTED 0xC0 // teks hitam di atas latar merah terang
 #define CH_BLOCK 0xDB
 
 // ============================================================
@@ -533,6 +555,13 @@ public:
         arrowPending = 0;
 
         return true;
+    }
+
+    // Membuang sisa panah dari layar sebelumnya agar tidak menggeser
+    // pilihan saat menu baru dibuka.
+    void clearArrows()
+    {
+        arrowPending = 0;
     }
 
     bool tryGetChar(char *out)
@@ -1371,7 +1400,7 @@ static void showMem()
     u32 avail = (total >= used) ? (total - used) : 0;
     u32 pct = (total > 0) ? (used * 100) / total : 0;
 
-    console.print("\n=== JACKOS RAM MONITOR ===\n", CLR_RED);
+    console.print("\n=== JACK OS RAM MONITOR ===\n", CLR_RED);
 
     int filled = (int)((pct * 20) / 100);
     if (used > 0 && filled == 0)
@@ -1964,14 +1993,132 @@ static void runCommand(const char *cmd)
 // ============================================================
 // MENU INPUT
 // ============================================================
-static char getMenuChoice()
-{
-    char choice = keyboard.getChar();
 
-    console.putChar(choice);
+struct MenuItem
+{
+    const char *label;
+    char key;
+    u8 color;
+};
+
+// Menggambar satu baris menu. Hanya baris terpilih yang diberi panah
+// merah di sebelah kiri; tidak memakai background agar tampilan bersih.
+static void drawMenuItem(int row, int col, const MenuItem &item, bool selected)
+{
+    for (int c = col - 2; c < col + 42 && c < 80; c++)
+    {
+        if (c >= 0)
+            console.putCell(row, c, ' ', CLR_WHITE);
+    }
+
+    if (selected)
+        console.putCell(row, col - 2, '>', CLR_RED);
+
+    console.writeAt(
+        row, col,
+        item.label,
+        selected ? CLR_MENU_SELECTED : item.color);
+}
+
+// Navigasi menu dengan panah atas/bawah; Enter untuk memilih.
+// selection dipakai agar posisi pilihan tetap sama saat menu digambar ulang.
+static char pilihMenu(
+    int firstRow,
+    int col,
+    const MenuItem *items,
+    int count,
+    int *selection)
+{
+    int sel = (selection != nullptr) ? *selection : 0;
+
+    if (sel < 0 || sel >= count)
+        sel = 0;
+
+    keyboard.clearArrows();
+
+    for (int i = 0; i < count; i++)
+        drawMenuItem(firstRow + i, col, items[i], i == sel);
+
+    while (true)
+    {
+        int delta = 0;
+
+        if (keyboard.takeArrow(&delta))
+        {
+            int prev = sel;
+
+            sel = (sel + delta) % count;
+
+            if (sel < 0)
+                sel += count;
+
+            if (sel != prev)
+            {
+                drawMenuItem(firstRow + prev, col, items[prev], false);
+                drawMenuItem(firstRow + sel, col, items[sel], true);
+            }
+        }
+
+        char ch = 0;
+
+        if (keyboard.tryGetChar(&ch) && ch == '\n')
+        {
+            if (selection != nullptr)
+                *selection = sel;
+
+            return items[sel].key;
+        }
+    }
+}
+
+// Membaca angka desimal dari keyboard. Enter tanpa angka memakai default.
+static int readDecimalInput(int minValue, int maxValue, int defaultValue)
+{
+    char buffer[8];
+    int length = 0;
+
+    while (true)
+    {
+        char ch = keyboard.getChar();
+
+        if (ch == '\n')
+            break;
+
+        if (ch == '\b')
+        {
+            if (length > 0)
+            {
+                length--;
+                console.putChar('\b');
+            }
+
+            continue;
+        }
+
+        if (ch >= '0' && ch <= '9' && length < (int)sizeof(buffer) - 1)
+        {
+            buffer[length++] = ch;
+            console.putChar(ch);
+        }
+    }
+
     console.putChar('\n');
 
-    return choice;
+    if (length == 0)
+        return defaultValue;
+
+    int value = 0;
+
+    for (int i = 0; i < length; i++)
+        value = value * 10 + (buffer[i] - '0');
+
+    if (value < minValue)
+        return minValue;
+
+    if (value > maxValue)
+        return maxValue;
+
+    return value;
 }
 // Meminta password (tampil sebagai *). Mengembalikan true bila benar.
 static bool confirmPassword()
@@ -2210,17 +2357,29 @@ static const char FONT[7][5][6] =
          "    #",
          "#### "}};
 
-static void drawFlag(int top, int left)
+static void drawFlag(int top, int left, int phase)
 {
     static const int wave[8] =
         {
             0, 1, 1, 1, 0, -1, -1, -1};
+
+    // Bersihkan hanya area bendera dan tiang sebelum menggambar frame baru.
+    // Area lain (logo, nama developer, menu) tidak ikut diubah.
+    for (int r = top - 1; r <= top + 9; r++)
+    {
+        for (int c = left - 1; c <= left + 19; c++)
+        {
+            console.putCell(r, c, ' ', CLR_WHITE);
+        }
+    }
 
     // Tiang bendera
     for (int r = top - 1; r <= top + 9; r++)
     {
         console.putCell(r, left - 1, CH_BLOCK, CLR_POLE);
     }
+
+    int p = phase & 7;
 
     // Bendera Merah Putih
     for (int x = 0; x < 20; x++)
@@ -2230,7 +2389,7 @@ static void drawFlag(int top, int left)
             u8 clr = (b < 4) ? CLR_RED : CLR_WHITE;
 
             console.putCell(
-                top + b + wave[x % 8],
+                top + b + wave[(x + p) & 7],
                 left + x,
                 CH_BLOCK,
                 clr);
@@ -2238,18 +2397,28 @@ static void drawFlag(int top, int left)
     }
 }
 
+// Jeda visual agar gelombang bendera bergerak pelan.
+static void flagWaveDelay()
+{
+    volatile unsigned int i;
+
+    for (i = 0; i < 20000000U; i++)
+    {
+    }
+}
+
 // ============================================================
 // DRAW GLYPH
 // ============================================================
 
-static void drawGlyph(int glyph, int top, int left)
+static void drawGlyph(int glyph, int top, int left, u8 topClr, u8 bottomClr)
 {
     if (glyph < 0 || glyph >= 7)
         return;
 
     for (int r = 0; r < 5; r++)
     {
-        u8 clr = (r < 2) ? CLR_RED : CLR_WHITE;
+        u8 clr = (r < 2) ? topClr : bottomClr;
 
         for (int c = 0; c < 5; c++)
         {
@@ -2269,52 +2438,135 @@ static void drawGlyph(int glyph, int top, int left)
 // DRAW TITLE
 // ============================================================
 
-static void drawTitle(int top, int left)
+static void drawTitle(int top, int left, u8 topClr, u8 bottomClr)
 {
     for (int glyph = 0; glyph < 7; glyph++)
     {
         drawGlyph(
             glyph,
             top,
-            left + glyph * 6);
+            left + glyph * 6,
+            topClr,
+            bottomClr);
     }
+}
+
+// Membersihkan hanya area tulisan JACK OS, lalu menggambarnya dengan
+// warna sesuai fase denyut. Area lain tidak ikut berubah.
+static void drawTitlePulse(int top, int left, int pulse)
+{
+    static const u8 redPhase[8] =
+        {
+            CLR_RED, CLR_RED, 0x04, 0x04, 0x04, 0x04, CLR_RED, CLR_RED};
+
+    static const u8 whitePhase[8] =
+        {
+            CLR_WHITE, CLR_WHITE, 0x07, 0x07, 0x08, 0x08, 0x07, 0x07};
+
+    int p = pulse & 7;
+
+    for (int r = top; r < top + 5; r++)
+    {
+        for (int c = left; c < left + 41; c++)
+        {
+            console.putCell(r, c, ' ', CLR_WHITE);
+        }
+    }
+
+    drawTitle(top, left, redPhase[p], whitePhase[p]);
 }
 
 // ============================================================
 // SHOW BANNER
 // ============================================================
 
-static void showBanner()
+static char showBanner()
 {
     console.clear();
 
     // Bendera Merah Putih
-    drawFlag(1, 3);
+    drawFlag(1, 3, 0);
 
     // Tulisan blok JACK OS
-    drawTitle(4, 25);
+    drawTitle(4, 25, CLR_RED, CLR_WHITE);
 
-    // Developer JACK OS di bawah logo
-    console.writeAt(9, 25, "Developed By:", CLR_RED);
+    // Developer JACK OS di bawah logo, diberi jarak satu baris kosong
+    // agar tidak menempel pada bagian bawah tulisan JACK OS.
+    console.writeAt(10, 25, "Developed By:", CLR_RED);
 
-    console.writeAt(10, 25, "1. Endrawan Radhitya Ramadhani Saputra   |  ", CLR_WHITE);
-    console.writeAt(10, 69, "11251024", CLR_RED);
-    console.writeAt(11, 25, "2. Carenitha Khairunnisa Setyawati       |  ", CLR_WHITE);
-    console.writeAt(11, 69, "11251046", CLR_RED);
-    console.writeAt(12, 25, "3. Dzaky Icksan Kastara                  |  ", CLR_WHITE);
-    console.writeAt(12, 69, "11251070", CLR_RED);
-    console.writeAt(13, 25, "4. Huwaiza Ahmad Azfa                    |  ", CLR_WHITE);
-    console.writeAt(13, 69, "11251094", CLR_RED);
+    console.writeAt(11, 25, "1. Endrawan Radhitya Ramadhani Saputra   |  ", CLR_WHITE);
+    console.writeAt(11, 69, "11251024", CLR_RED);
+    console.writeAt(12, 25, "2. Carenitha Khairunnisa Setyawati       |  ", CLR_WHITE);
+    console.writeAt(12, 69, "11251046", CLR_RED);
+    console.writeAt(13, 25, "3. Dzaky Icksan Kastara                  |  ", CLR_WHITE);
+    console.writeAt(13, 69, "11251070", CLR_RED);
+    console.writeAt(14, 25, "4. Huwaiza Ahmad Azfa                    |  ", CLR_WHITE);
+    console.writeAt(14, 69, "11251094", CLR_RED);
 
     // Menu utama
-    console.writeAt(15, 28, "[1] User Mode", CLR_WHITE);
-    console.writeAt(16, 28, "[2] Kernel Mode", CLR_WHITE);
-    console.writeAt(17, 28, "[3] Clear", CLR_WHITE);
-    console.writeAt(18, 28, "[0] Reboot", CLR_WHITE);
+    static const MenuItem items[] = {
+        {"User Mode", '1', CLR_WHITE},
+        {"Kernel Mode", '2', CLR_WHITE},
+        {"Clear", '3', CLR_WHITE},
+        {"Reboot", '0', CLR_WHITE}};
 
-    console.writeAt(20, 28, "Pilih menu: ", CLR_WHITE);
+    const int itemCount = 4;
+    int sel = 0;
 
-    console.setCursor(20, 40);
+    keyboard.clearArrows();
+
+    for (int i = 0; i < itemCount; i++)
+        drawMenuItem(16 + i, 28, items[i], i == sel);
+
+    console.writeAt(
+        21, 28,
+        "Panah atas/bawah: pilih   Enter: OK",
+        CLR_WHITE);
+
+    // Animasi bendera dan denyut tulisan JACK OS berjalan sampai
+    // Enter ditekan. Panah tetap diproses tanpa menghentikan animasi.
+    int phase = 0;
+    int logoPulse = 0;
+    int frame = 0;
+
+    while (true)
+    {
+        int delta = 0;
+
+        if (keyboard.takeArrow(&delta))
+        {
+            int prev = sel;
+
+            sel = (sel + delta) % itemCount;
+
+            if (sel < 0)
+                sel += itemCount;
+
+            if (sel != prev)
+            {
+                drawMenuItem(16 + prev, 28, items[prev], false);
+                drawMenuItem(16 + sel, 28, items[sel], true);
+            }
+        }
+
+        char ch = 0;
+
+        if (keyboard.tryGetChar(&ch) && ch == '\n')
+            return items[sel].key;
+
+        phase = (phase + 1) & 7;
+        drawFlag(1, 3, phase);
+
+        // Denyut logo berganti lebih lambat dari gelombang bendera.
+        if ((frame & 1) == 0)
+        {
+            logoPulse = (logoPulse + 1) & 7;
+            drawTitlePulse(4, 25, logoPulse);
+        }
+
+        frame++;
+        flagWaveDelay();
+    }
 }
 
 // ============================================================
@@ -2323,6 +2575,10 @@ static void showBanner()
 
 static void userModeMenu()
 {
+    static const MenuItem items[] = {
+        {"Inventory Management", '1', CLR_WHITE},
+        {"Back to Main Menu", '0', CLR_WHITE}};
+
     while (true)
     {
         console.clear();
@@ -2332,13 +2588,12 @@ static void userModeMenu()
             "========== USER MODE ==========",
             CLR_RED);
 
-        console.writeAt(7, 28, "[1] Inventory Management", CLR_WHITE);
-        console.writeAt(8, 28, "[0] Back to Main Menu", CLR_WHITE);
+        console.writeAt(
+            11, 4,
+            "Panah atas/bawah: pilih   Enter: OK",
+            CLR_WHITE);
 
-        console.writeAt(12, 28, "Pilih menu: ", CLR_WHITE);
-        console.setCursor(12, 40);
-
-        char choice = getMenuChoice();
+        char choice = pilihMenu(7, 28, items, 2, nullptr);
 
         if (choice == '1')
         {
@@ -2384,18 +2639,26 @@ static void userModeMenu()
 
 static void processThreadMenu()
 {
+    static const MenuItem items[] = {
+        {"Thread Information", '1', CLR_WHITE},
+        {"Thread Demo", '2', CLR_WHITE},
+        {"Back to Kernel Mode", '0', CLR_WHITE}};
+
     while (true)
     {
         console.clear();
 
-        console.print("========== PROCESS & THREAD ==========\n", CLR_RED);
-        console.print("[1] Thread Information\n", CLR_WHITE);
-        console.print("[2] Thread Demo\n", CLR_WHITE);
-        console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
+        console.writeAt(
+            1, 4,
+            "========== PROCESS & THREAD ==========",
+            CLR_RED);
 
-        console.print("\nPilih menu: ", CLR_WHITE);
+        console.writeAt(
+            8, 4,
+            "Panah atas/bawah: pilih   Enter: OK",
+            CLR_WHITE);
 
-        char choice = getMenuChoice();
+        char choice = pilihMenu(3, 6, items, 3, nullptr);
 
         if (choice == '1')
         {
@@ -2501,33 +2764,40 @@ static void runDeadlockDemo()
     console.print("\nDemo ini merupakan simulasi terkontrol.\n", CLR_WHITE);
 }
 
-static void izinTampilkanDaftar()
+static void izinTampilkanHeader()
 {
-    console.print("Mode eksekusi aplikasi : ", CLR_WHITE);
-    console.print(modeName(g_mode), CLR_RED);
-    console.print("\n\nIzin mode USER:\n", CLR_WHITE);
+    console.writeAt(
+        1, 4,
+        "========== SISTEM IZIN ==========",
+        CLR_RED);
 
-    console.print("[1] Tambah barang : ", CLR_WHITE);
-    console.print((userPerms & PERM_ADD) ? "ON\n" : "OFF\n",
-                  (userPerms & PERM_ADD) ? CLR_WHITE : CLR_RED);
+    console.writeAt(3, 4, "Mode eksekusi aplikasi : ", CLR_WHITE);
+    console.writeAt(3, 29, modeName(g_mode), CLR_RED);
 
-    console.print("[2] Lihat barang  : ", CLR_WHITE);
-    console.print((userPerms & PERM_LIST) ? "ON\n" : "OFF\n",
-                  (userPerms & PERM_LIST) ? CLR_WHITE : CLR_RED);
+    console.writeAt(5, 4, "Izin mode USER:", CLR_WHITE);
+}
 
-    console.print("[3] Ubah stok     : ", CLR_WHITE);
-    console.print((userPerms & PERM_UPDATE) ? "ON\n" : "OFF\n",
-                  (userPerms & PERM_UPDATE) ? CLR_WHITE : CLR_RED);
+// Menyusun label "Nama : ON/OFF" tanpa sprintf (freestanding).
+static void izinBuatLabel(
+    char *buf,
+    int max,
+    const char *nama,
+    bool aktif)
+{
+    int i = 0;
 
-    console.print("[4] Hapus barang  : ", CLR_WHITE);
-    console.print((userPerms & PERM_DELETE) ? "ON\n" : "OFF\n",
-                  (userPerms & PERM_DELETE) ? CLR_WHITE : CLR_RED);
+    while (nama[i] != '\0' && i < max - 1)
+    {
+        buf[i] = nama[i];
+        i++;
+    }
 
-    console.print("[5] Simpan data   : ", CLR_WHITE);
-    console.print((userPerms & PERM_SAVE) ? "ON\n" : "OFF\n",
-                  (userPerms & PERM_SAVE) ? CLR_WHITE : CLR_RED);
+    const char *status = aktif ? "ON" : "OFF";
 
-    console.print("\ntekan nomor untuk ubah izin ON/OFF\n", CLR_WHITE);
+    for (int j = 0; status[j] != '\0' && i < max - 1; j++)
+        buf[i++] = status[j];
+
+    buf[i] = '\0';
 }
 
 static void izinCetakHasil(const char *operasi, RdResult r)
@@ -2602,20 +2872,46 @@ static void izinUji()
 
 static void sistemIzinMenu()
 {
+    int selection = 0;
+
     while (true)
     {
+        char label1[32];
+        char label2[32];
+        char label3[32];
+        char label4[32];
+        char label5[32];
+
+        izinBuatLabel(label1, sizeof(label1), "Tambah barang : ",
+                      (userPerms & PERM_ADD) != 0);
+        izinBuatLabel(label2, sizeof(label2), "Lihat barang  : ",
+                      (userPerms & PERM_LIST) != 0);
+        izinBuatLabel(label3, sizeof(label3), "Ubah stok     : ",
+                      (userPerms & PERM_UPDATE) != 0);
+        izinBuatLabel(label4, sizeof(label4), "Hapus barang  : ",
+                      (userPerms & PERM_DELETE) != 0);
+        izinBuatLabel(label5, sizeof(label5), "Simpan data   : ",
+                      (userPerms & PERM_SAVE) != 0);
+
+        MenuItem items[8] = {
+            {label1, '1', (u8)((userPerms & PERM_ADD) ? CLR_WHITE : CLR_RED)},
+            {label2, '2', (u8)((userPerms & PERM_LIST) ? CLR_WHITE : CLR_RED)},
+            {label3, '3', (u8)((userPerms & PERM_UPDATE) ? CLR_WHITE : CLR_RED)},
+            {label4, '4', (u8)((userPerms & PERM_DELETE) ? CLR_WHITE : CLR_RED)},
+            {label5, '5', (u8)((userPerms & PERM_SAVE) ? CLR_WHITE : CLR_RED)},
+            {"Uji hak akses", '6', CLR_WHITE},
+            {"Reset izin", '7', CLR_WHITE},
+            {"Kembali", '0', CLR_WHITE}};
+
         console.clear();
+        izinTampilkanHeader();
 
-        console.print("========== SISTEM IZIN ==========\n", CLR_RED);
-        izinTampilkanDaftar();
+        console.writeAt(
+            16, 4,
+            "Panah atas/bawah: pilih   Enter: OK",
+            CLR_WHITE);
 
-        console.print("\n[6] Uji hak akses\n", CLR_WHITE);
-        console.print("[7] Reset izin\n", CLR_WHITE);
-        console.print("[0] Kembali\n", CLR_WHITE);
-
-        console.print("\nPilih menu: ", CLR_WHITE);
-
-        char choice = getMenuChoice();
+        char choice = pilihMenu(6, 6, items, 8, &selection);
 
         if (choice == '1')
             userPerms ^= PERM_ADD;
@@ -2638,33 +2934,36 @@ static void sistemIzinMenu()
             userPerms = PERM_ALL;
         else if (choice == '0')
             return;
-        else
-        {
-            console.print("Pilihan tidak tersedia.\n", CLR_RED);
-            keyboard.getChar();
-        }
     }
 }
 
 static void systemTestingMenu()
 {
+    static const MenuItem items[] = {
+        {"Informasi Sistem", '1', CLR_WHITE},
+        {"Memory Management", '2', CLR_WHITE},
+        {"Synchronization Test", '3', CLR_WHITE},
+        {"Hapus Storage", '4', CLR_WHITE},
+        {"Deadlock Demo", '5', CLR_WHITE},
+        {"Penjadwalan CPU Preemptive", '6', CLR_WHITE},
+        {"Sistem Izin", '7', CLR_WHITE},
+        {"Back to Kernel Mode", '0', CLR_WHITE}};
+
     while (true)
     {
         console.clear();
 
-        console.print("========== SYSTEM & TESTING ==========\n", CLR_RED);
-        console.print("[1] Informasi Sistem\n", CLR_WHITE);
-        console.print("[2] Memory Management\n", CLR_WHITE);
-        console.print("[3] Synchronization Test\n", CLR_WHITE);
-        console.print("[4] Hapus Storage\n", CLR_WHITE);
-        console.print("[5] Deadlock Demo\n", CLR_WHITE);
-        console.print("[6] Penjadwalan CPU Preemptive\n", CLR_WHITE);
-        console.print("[7] Sistem Izin\n", CLR_WHITE);
-        console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
+        console.writeAt(
+            1, 4,
+            "========== SYSTEM & TESTING ==========",
+            CLR_RED);
 
-        console.print("\nPilih menu: ", CLR_WHITE);
+        console.writeAt(
+            12, 4,
+            "Panah atas/bawah: pilih   Enter: OK",
+            CLR_WHITE);
 
-        char choice = getMenuChoice();
+        char choice = pilihMenu(3, 6, items, 8, nullptr);
 
         if (choice == '1')
         {
@@ -2726,9 +3025,41 @@ static void systemTestingMenu()
                 CLR_WHITE);
             console.setCursor(3, 0);
 
-            preempt_test_run(printPreempt);
+            console.print("Jumlah thread (2-3) [2]: ", CLR_WHITE);
+            int threadCount = readDecimalInput(2, 3, 2);
 
-            console.print("\nTekan tombol apa saja untuk kembali...");
+            console.print("Kuantum tick (1-10) [5]: ", CLR_WHITE);
+            int quantumTicks = readDecimalInput(1, 10, 5);
+
+            console.clear();
+
+            console.writeAt(
+                0, 0,
+                "========== PENJADWALAN CPU PREEMPTIVE ==========",
+                CLR_RED);
+            console.writeAt(
+                1, 0,
+                "Round Robin: PIT IRQ0 -> context switch -> iret",
+                CLR_WHITE);
+            console.setCursor(3, 0);
+
+            // Uji utama: preemption aktif.
+            preempt_test_run(
+                printPreempt,
+                (unsigned int)threadCount,
+                (unsigned int)quantumTicks,
+                0);
+
+            // Uji kontrol: tick tetap berjalan, tetapi switch dimatikan.
+            preempt_test_run(
+                printPreempt,
+                (unsigned int)threadCount,
+                (unsigned int)quantumTicks,
+                1);
+
+            // Live trace berada di baris 20-23, jadi pesan ditaruh di baris 24.
+            console.setCursor(24, 0);
+            console.print("Tekan tombol apa saja untuk kembali...", CLR_WHITE);
             keyboard.getChar();
         }
         else if (choice == '7')
@@ -2753,6 +3084,11 @@ static void systemTestingMenu()
 
 static void kernelModeMenu()
 {
+    static const MenuItem items[] = {
+        {"Process & Thread", '1', CLR_WHITE},
+        {"System & Testing", '2', CLR_WHITE},
+        {"Back to Main Menu", '0', CLR_WHITE}};
+
     while (true)
     {
         console.clear();
@@ -2762,14 +3098,12 @@ static void kernelModeMenu()
             "========== KERNEL MODE ==========",
             CLR_RED);
 
-        console.writeAt(7, 28, "[1] Process & Thread", CLR_WHITE);
-        console.writeAt(8, 28, "[2] System & Testing", CLR_WHITE);
-        console.writeAt(9, 28, "[0] Back to Main Menu", CLR_WHITE);
+        console.writeAt(
+            11, 4,
+            "Panah atas/bawah: pilih   Enter: OK",
+            CLR_WHITE);
 
-        console.writeAt(13, 28, "Pilih menu: ", CLR_WHITE);
-        console.setCursor(13, 40);
-
-        char choice = getMenuChoice();
+        char choice = pilihMenu(7, 28, items, 3, nullptr);
 
         if (choice == '1')
         {
@@ -2799,9 +3133,7 @@ static void mainMenu()
 {
     while (true)
     {
-        showBanner();
-
-        char choice = getMenuChoice();
+        char choice = showBanner();
 
         if (choice == '1')
         {
@@ -2874,6 +3206,8 @@ static void testATA()
 
 extern "C" void kmain(void)
 {
+    vgaDisableBlink();
+
     console.setColor(CLR_WHITE);
     mem::init();
     ramdisk.init();

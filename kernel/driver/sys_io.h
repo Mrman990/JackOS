@@ -73,6 +73,31 @@ static bool sys_try_getchar(char *out)
     return available;
 }
 
+// System call untuk membaca perubahan seleksi panah atas/bawah.
+static bool sys_keyboard_take_arrow(int *delta)
+{
+    if (delta == nullptr)
+        return false;
+
+    CpuMode prev = kernel_enter();
+
+    bool available = drv_keyboard_take_arrow(delta);
+
+    kernel_leave(prev);
+
+    return available;
+}
+
+// System call untuk membuang sisa panah dari layar sebelumnya.
+static void sys_keyboard_clear_arrows()
+{
+    CpuMode prev = kernel_enter();
+
+    drv_keyboard_clear_arrows();
+
+    kernel_leave(prev);
+}
+
 // System call untuk membaca scroll mouse.
 static bool sys_mouse_take_scroll(int *delta)
 {

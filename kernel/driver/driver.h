@@ -93,6 +93,27 @@ static bool drv_keyboard_try_getchar(char *out)
     return keyboard.tryGetChar(out);
 }
 
+// Ambil perubahan seleksi dari panah atas/bawah.
+static bool drv_keyboard_take_arrow(int *delta)
+{
+    if (!requireKernel("drv_keyboard_take_arrow"))
+        return false;
+
+    if (delta == nullptr)
+        return false;
+
+    return keyboard.takeArrow(delta);
+}
+
+// Buang sisa panah agar tidak menggeser pilihan menu berikutnya.
+static void drv_keyboard_clear_arrows()
+{
+    if (!requireKernel("drv_keyboard_clear_arrows"))
+        return;
+
+    keyboard.clearArrows();
+}
+
 // Mengambil informasi scroll dari mouse.
 static bool drv_mouse_take_scroll(int *delta)
 {
