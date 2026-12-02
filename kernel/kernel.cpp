@@ -1273,6 +1273,93 @@ static void syncWaitWithScroll()
     }
 }
 
+// Petunjuk scroll untuk tampilan layar penuh (tanpa panel log).
+static void screenDrawWaitHint(int top, int hist)
+{
+    for (int c = 42; c < 80; c++)
+        console.putCell(24, c, ' ', CLR_WHITE);
+
+    int col = 42;
+
+    console.writeAt(24, col, "LAYAR ", CLR_RED);
+    col += 6;
+
+    writeNumberAt(24, col, top + 1, CLR_WHITE);
+    col += syncDigits(top + 1);
+
+    console.putCell(24, col++, '/', CLR_WHITE);
+
+    writeNumberAt(24, col, hist + 1, CLR_WHITE);
+    col += syncDigits(hist + 1);
+
+    console.writeAt(24, col + 1, "[W/S/panah/roda]", CLR_WHITE);
+}
+
+// Menunggu tombol kembali, tetapi layar hasil bisa di-scroll ke atas
+// memakai W/S, panah atas/bawah, atau roda mouse.
+static void waitScreenWithScroll()
+{
+    int hist = console.historyRows();
+
+    if (hist == 0)
+    {
+        keyboard.getChar();
+        return;
+    }
+
+    for (int r = 0; r < 25; r++)
+        for (int c = 0; c < 80; c++)
+            syncLive[r * 80 + c] = console.cellAt(r, c);
+
+    int top = hist;
+
+    syncRenderScreen(top, hist);
+    screenDrawWaitHint(top, hist);
+
+    while (true)
+    {
+        char ch = 0;
+        bool pressed = keyboard.tryGetChar(&ch);
+
+        int delta = 0;
+        int part = 0;
+
+        if (ps2Mouse.takeScroll(&part))
+            delta -= part;
+
+        if (keyboard.takeArrow(&part))
+            delta += part;
+
+        if (pressed)
+        {
+            if (ch == 'w' || ch == 'W')
+                delta -= 1;
+            else if (ch == 's' || ch == 'S')
+                delta += 1;
+            else
+                return;
+        }
+
+        if (delta == 0)
+            continue;
+
+        int next = top + delta;
+
+        if (next < 0)
+            next = 0;
+
+        if (next > hist)
+            next = hist;
+
+        if (next != top)
+        {
+            top = next;
+            syncRenderScreen(top, hist);
+            screenDrawWaitHint(top, hist);
+        }
+    }
+}
+
 // ============================================================
 // MEMORY MANAGEMENT
 // ============================================================
@@ -1423,7 +1510,20 @@ static void printThreadInfoRow(
     const char *status)
 {
     printNum(id, CLR_WHITE);
+
+    // ID dipadatkan menjadi 3 digit agar kolom tetap lurus
+    // saat nomor mencapai 10 atau lebih.
+    int idPadding = 0;
+
+    if (id < 10)
+        idPadding = 2;
+    else if (id < 100)
+        idPadding = 1;
+
     console.print("    ", CLR_WHITE);
+
+    for (int i = 0; i < idPadding; i++)
+        console.print(" ", CLR_WHITE);
 
     // Nama thread
     console.print(name, CLR_WHITE);
@@ -1434,7 +1534,7 @@ static void printThreadInfoRow(
     while (name[nameLength] != '\0')
         nameLength++;
 
-    int spaces = 18 - nameLength;
+    int spaces = 16 - nameLength;
 
     if (spaces < 1)
         spaces = 1;
@@ -1475,7 +1575,7 @@ static const char *shellMonitorStatusName()
 
 static void showThreads()
 {
-    console.print("ID   NAMA THREAD       STATUS\n", CLR_WHITE);
+    console.print("ID     NAMA THREAD     STATUS\n", CLR_WHITE);
     console.print("-----------------------------------------\n", CLR_WHITE);
 
     u32 id = 1;
@@ -2194,15 +2294,27 @@ static void showBanner()
     // Tulisan blok JACK OS
     drawTitle(4, 25);
 
+    // Developer JACK OS di bawah logo
+    console.writeAt(9, 25, "Developed By:", CLR_RED);
+
+    console.writeAt(10, 25, "1. Endrawan Radhitya Ramadhani Saputra   |  ", CLR_WHITE);
+    console.writeAt(10, 69, "11251024", CLR_RED);
+    console.writeAt(11, 25, "2. Carenitha Khairunnisa Setyawati       |  ", CLR_WHITE);
+    console.writeAt(11, 69, "11251046", CLR_RED);
+    console.writeAt(12, 25, "3. Dzaky Icksan Kastara                  |  ", CLR_WHITE);
+    console.writeAt(12, 69, "11251070", CLR_RED);
+    console.writeAt(13, 25, "4. Huwaiza Ahmad Azfa                    |  ", CLR_WHITE);
+    console.writeAt(13, 69, "11251094", CLR_RED);
+
     // Menu utama
-    console.writeAt(10, 28, "[1] User Mode", CLR_WHITE);
-    console.writeAt(11, 28, "[2] Kernel Mode", CLR_WHITE);
-    console.writeAt(12, 28, "[3] Clear", CLR_WHITE);
-    console.writeAt(13, 28, "[0] Reboot", CLR_WHITE);
+    console.writeAt(15, 28, "[1] User Mode", CLR_WHITE);
+    console.writeAt(16, 28, "[2] Kernel Mode", CLR_WHITE);
+    console.writeAt(17, 28, "[3] Clear", CLR_WHITE);
+    console.writeAt(18, 28, "[0] Reboot", CLR_WHITE);
 
-    console.writeAt(19, 28, "Pilih menu: ", CLR_WHITE);
+    console.writeAt(20, 28, "Pilih menu: ", CLR_WHITE);
 
-    console.setCursor(19, 40);
+    console.setCursor(20, 40);
 }
 
 // ============================================================
@@ -2248,7 +2360,10 @@ static void userModeMenu()
                     CLR_RED);
             }
 
-            console.print("\nTekan tombol apa saja untuk kembali...");
+            // Tampilkan petunjuk kembali di bawah pesan keluar aplikasi,
+            // bukan menimpa header/daftar barang di panel kiri.
+            console.setCursor(23, 2);
+            console.print("Tekan tombol apa saja untuk kembali...", CLR_WHITE);
             keyboard.getChar();
         }
         else if (choice == '0')
@@ -2542,10 +2657,9 @@ static void systemTestingMenu()
         console.print("[2] Memory Management\n", CLR_WHITE);
         console.print("[3] Synchronization Test\n", CLR_WHITE);
         console.print("[4] Hapus Storage\n", CLR_WHITE);
-        console.print("[5] Developer JACK OS\n", CLR_WHITE);
-        console.print("[6] Deadlock Demo\n", CLR_WHITE);
-        console.print("[7] Penjadwalan CPU Preemptive\n", CLR_WHITE);
-        console.print("[8] Sistem Izin\n", CLR_WHITE);
+        console.print("[5] Deadlock Demo\n", CLR_WHITE);
+        console.print("[6] Penjadwalan CPU Preemptive\n", CLR_WHITE);
+        console.print("[7] Sistem Izin\n", CLR_WHITE);
         console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
 
         console.print("\nPilih menu: ", CLR_WHITE);
@@ -2593,26 +2707,12 @@ static void systemTestingMenu()
         }
         else if (choice == '5')
         {
-            console.clear();
-            console.print(
-                "========== Developer JACK OS ==========\n",
-                CLR_RED);
-
-            console.print("Dzaky Icksan Kastara                  |  11251070\n", CLR_WHITE);
-            console.print("Carenitha Khairunnisa Setyawati       |  11251046\n", CLR_WHITE);
-            console.print("Endrawan Radhitya Ramadhani Saputra   |  11251024\n", CLR_WHITE);
-            console.print("Huwaiza Ahmad AzfA                    |  11251094\n", CLR_WHITE);
-            console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
-        }
-        else if (choice == '6')
-        {
             runDeadlockDemo();
 
             console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
+            waitScreenWithScroll();
         }
-        else if (choice == '7')
+        else if (choice == '6')
         {
             console.clear();
 
@@ -2631,7 +2731,7 @@ static void systemTestingMenu()
             console.print("\nTekan tombol apa saja untuk kembali...");
             keyboard.getChar();
         }
-        else if (choice == '8')
+        else if (choice == '7')
         {
             sistemIzinMenu();
         }
