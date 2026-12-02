@@ -377,10 +377,6 @@ static ATAResult ata_write_sector(
     return ata_wait();
 }
 
-// ============================================================
-// DEVICE STATUS
-// ============================================================
-
 static bool ata_is_ready()
 {
     return ataDevice.initialized;

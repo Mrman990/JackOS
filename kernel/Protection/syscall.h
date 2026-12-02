@@ -1,14 +1,4 @@
 #pragma once
-// Gerbang system call: satu-satunya jalan resmi mode USER ke RAMDisk.
-// Include SETELAH protection.h dan ramdisk.h.
-//
-// Tiap sys_* melakukan 4 langkah:
-//   1. periksa IZIN pemanggil,
-//   2. periksa DATA (pointer kosong, ID 0),
-//   3. naik ke mode KERNEL,
-//   4. panggil fungsi RAMDisk, lalu kembali ke mode semula.
-// Aturan isi data (nama kosong, stok negatif, penuh, dst.) tetap diperiksa RAMDisk.
-
 #define PERM_ADD 1
 #define PERM_LIST 2
 #define PERM_UPDATE 4
@@ -16,12 +6,20 @@
 #define PERM_SAVE 16
 #define PERM_ALL 31
 
-static u32 userPerms = PERM_ALL; // izin yang dimiliki mode USER
+static u32 userPerms = PERM_ALL;
+static void (*sysDenyHook)(const char *op) = nullptr;
 
 static bool sysPermit(u32 bit, const char *op)
 {
     if (g_mode == MODE_KERNEL || (userPerms & bit))
         return true;
+
+    if (sysDenyHook != nullptr)
+    {
+        sysDenyHook(op);
+        return false;
+    }
+
     console.print("akses ditolak: izin '", CLR_RED);
     console.print(op, CLR_RED);
     console.print("' tidak dimiliki mode USER\n", CLR_RED);

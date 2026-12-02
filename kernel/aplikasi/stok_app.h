@@ -1,7 +1,4 @@
 #pragma once
-// Aplikasi Stok Barang (mode USER).
-// Include setelah ramdisk_cmd.h dan sys_io.h.
-
 static bool stokAppAktif = false;
 static int stokRow = 2;
 static int stokCol = 2;
@@ -141,6 +138,46 @@ static void stokAsk(const char *label, char *buf, int maxLen)
             stokPrint(temp, CLR_WHITE);
         }
     }
+}
+
+// ================= PESAN IZIN DITOLAK =================
+// Pesan ditampung dulu lalu digambar di baris 14 panel kiri,
+// supaya tidak menimpa judul dan tidak ikut terhapus saat menu digambar ulang.
+
+static char stokPesanTolak[40];
+static bool stokAdaPesanTolak = false;
+
+static void stokDenyHook(const char *op)
+{
+    // Nama operasi (sesuai menu) untuk tiap izin.
+    const char *nama = "operasi ini";
+
+    if (strEqual(op, "tambah"))
+        nama = "Tambah barang";
+    else if (strEqual(op, "barang"))
+        nama = "Lihat barang";
+    else if (strEqual(op, "ubah"))
+        nama = "Ubah stok";
+    else if (strEqual(op, "hapus"))
+        nama = "Hapus barang";
+    else if (strEqual(op, "simpan"))
+        nama = "Simpan data";
+
+    const char *awal = "Akses ";
+    const char *akhir = " ditolak";
+    int n = 0;
+
+    for (int k = 0; awal[k] != '\0'; k++)
+        stokPesanTolak[n++] = awal[k];
+
+    for (int k = 0; nama[k] != '\0'; k++)
+        stokPesanTolak[n++] = nama[k];
+
+    for (int k = 0; akhir[k] != '\0'; k++)
+        stokPesanTolak[n++] = akhir[k];
+
+    stokPesanTolak[n] = '\0';
+    stokAdaPesanTolak = true;
 }
 
 // ================= PESAN ERROR =================
@@ -459,6 +496,10 @@ static void runStokApp()
     stokRow = 2;
     stokCol = 2;
 
+    // Pesan penolakan izin tampil di panel aplikasi, bukan di posisi kursor.
+    sysDenyHook = stokDenyHook;
+    stokAdaPesanTolak = false;
+
     stokPrint("=== APLIKASI STOK BARANG ===\n", CLR_RED);
 
     char pilih[8];
@@ -487,6 +528,13 @@ static void runStokApp()
                 14, 2,
                 pesanSimpan,
                 warnaPesanSimpan);
+        }
+
+        // Pesan izin ditolak (merah), tampil satu kali di baris 14.
+        if (stokAdaPesanTolak)
+        {
+            sys_write_at(14, 2, stokPesanTolak, CLR_RED);
+            stokAdaPesanTolak = false;
         }
 
         // Menu dimulai dari baris 15.
@@ -560,6 +608,7 @@ static void runStokApp()
 
         case '0':
             stokPrint("Keluar dari aplikasi stok.\n", CLR_RED);
+            sysDenyHook = nullptr;
             return;
 
         default:

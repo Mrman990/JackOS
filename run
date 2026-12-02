@@ -1,28 +1,11 @@
-#!/bin/bash
-
-# ============================================================
-# JACK OS - BUILD & RUN SCRIPT
-# Portable Storage Configuration
-# ============================================================
-
 cd "$(dirname "$0")" || exit 1
-
 if [ "$1" = "JACK_OS" ]; then
 
     echo "===================================="
-    echo "       JACK OS BUILD SYSTEM"
+    echo "       BUILD SYSTEM JACK 0S         "
     echo "===================================="
-
-    # --------------------------------------------------------
-    # KONFIGURASI PENYIMPANAN
-    # --------------------------------------------------------
-
     DISK_IMAGE="${DISK_IMAGE:-disk.img}"
     DISK_SIZE="${DISK_SIZE:-64M}"
-
-    # --------------------------------------------------------
-    # [1/8] KERNEL
-    # --------------------------------------------------------
 
     echo "[1/8] Mengompilasi kernel.cpp..."
 
@@ -32,11 +15,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi kernel gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [2/8] KMALLOC
-    # --------------------------------------------------------
-
     echo "[2/8] Mengompilasi kmalloc.cpp..."
 
     clang++ --target=i686-elf -ffreestanding -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -Ikernel -c kernel/memori_menejeman/kmalloc.cpp -o kmalloc.o
@@ -45,11 +23,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi kmalloc gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [3/8] MEMORY
-    # --------------------------------------------------------
-
     echo "[3/8] Mengompilasi memory.cpp..."
 
     clang++ --target=i686-elf -ffreestanding -fno-exceptions -fno-rtti -fno-asynchronous-unwind-tables -fno-builtin -Ikernel -c kernel/memori_menejeman/memory.cpp -o memory.o
@@ -58,11 +31,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi memory gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [4/8] THREAD
-    # --------------------------------------------------------
-
     echo "[4/8] Mengompilasi thread.c..."
 
     clang --target=i686-elf -ffreestanding -fno-asynchronous-unwind-tables -fno-stack-protector -c kernel/process/thread.c -o thread.o
@@ -71,11 +39,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi thread gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [5/8] SCHEDULER
-    # --------------------------------------------------------
-
     echo "[5/8] Mengompilasi scheduler.c..."
 
     clang --target=i686-elf -ffreestanding -fno-asynchronous-unwind-tables -fno-stack-protector -c kernel/process/scheduler.c -o scheduler.o
@@ -84,11 +47,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi scheduler gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [6/8] MUTEX
-    # --------------------------------------------------------
-
     echo "[6/8] Mengompilasi mutex.c..."
 
     clang --target=i686-elf -ffreestanding -fno-asynchronous-unwind-tables -fno-stack-protector -c kernel/process/mutex.c -o mutex.o
@@ -97,11 +55,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi mutex gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [7/9] PREEMPTIVE SCHEDULER (PIT -> IRQ0 -> context switch)
-    # --------------------------------------------------------
-
     echo "[7/9] Mengompilasi preempt.c..."
 
     clang --target=i686-elf -ffreestanding -fno-asynchronous-unwind-tables -fno-stack-protector -c kernel/process/preempt.c -o preempt.o
@@ -110,11 +63,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Kompilasi preemptive scheduler gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [8/9] LOADER
-    # --------------------------------------------------------
-
     echo "[8/9] Mengompilasi loader.s..."
 
     clang --target=i686-elf -c loader/loader.s -o loader.o
@@ -123,11 +71,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Assembly loader gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # [9/9] LINKING
-    # --------------------------------------------------------
-
     echo "[9/9] Melakukan linking ke kernel.bin..."
 
     ld.lld -m elf_i386 -T linker/linker.ld -o kernel.bin loader.o kernel.o kmalloc.o memory.o thread.o scheduler.o mutex.o preempt.o
@@ -136,11 +79,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Error: Linking gagal!"
         exit 1
     fi
-
-    # --------------------------------------------------------
-    # PERSIAPAN DISK IMAGE
-    # --------------------------------------------------------
-
     echo ""
     echo "Memeriksa penyimpanan JACK OS..."
 
@@ -161,11 +99,6 @@ if [ "$1" = "JACK_OS" ]; then
         echo "Disk image ditemukan: $DISK_IMAGE"
 
     fi
-
-    # --------------------------------------------------------
-    # MENJALANKAN QEMU
-    # --------------------------------------------------------
-
     echo ""
     echo "Menjalankan JACK OS..."
     echo "Storage: $DISK_IMAGE"

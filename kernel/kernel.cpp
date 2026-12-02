@@ -2386,9 +2386,150 @@ static void runDeadlockDemo()
     console.print("\nDemo ini merupakan simulasi terkontrol.\n", CLR_WHITE);
 }
 
-// ============================================================
-// SYSTEM & TESTING MENU
-// ============================================================
+static void izinTampilkanDaftar()
+{
+    console.print("Mode eksekusi aplikasi : ", CLR_WHITE);
+    console.print(modeName(g_mode), CLR_RED);
+    console.print("\n\nIzin mode USER:\n", CLR_WHITE);
+
+    console.print("[1] Tambah barang : ", CLR_WHITE);
+    console.print((userPerms & PERM_ADD) ? "ON\n" : "OFF\n",
+                  (userPerms & PERM_ADD) ? CLR_WHITE : CLR_RED);
+
+    console.print("[2] Lihat barang  : ", CLR_WHITE);
+    console.print((userPerms & PERM_LIST) ? "ON\n" : "OFF\n",
+                  (userPerms & PERM_LIST) ? CLR_WHITE : CLR_RED);
+
+    console.print("[3] Ubah stok     : ", CLR_WHITE);
+    console.print((userPerms & PERM_UPDATE) ? "ON\n" : "OFF\n",
+                  (userPerms & PERM_UPDATE) ? CLR_WHITE : CLR_RED);
+
+    console.print("[4] Hapus barang  : ", CLR_WHITE);
+    console.print((userPerms & PERM_DELETE) ? "ON\n" : "OFF\n",
+                  (userPerms & PERM_DELETE) ? CLR_WHITE : CLR_RED);
+
+    console.print("[5] Simpan data   : ", CLR_WHITE);
+    console.print((userPerms & PERM_SAVE) ? "ON\n" : "OFF\n",
+                  (userPerms & PERM_SAVE) ? CLR_WHITE : CLR_RED);
+
+    console.print("\ntekan nomor untuk ubah izin ON/OFF\n", CLR_WHITE);
+}
+
+static void izinCetakHasil(const char *operasi, RdResult r)
+{
+    console.print(operasi, CLR_WHITE);
+
+    if (r == RD_ACCESS_DENIED)
+        console.print("  -> TIDAK DITERIMA\n", CLR_RED);
+    else
+        console.print("  -> DITERIMA\n", CLR_WHITE);
+}
+
+static void izinDiamHook(const char *op)
+{
+    (void)op;
+}
+
+static void izinUji()
+{
+    console.clear();
+
+    console.print("========== UJI HAK AKSES ==========\n", CLR_RED);
+    console.print("Akses lewat gerbang system call.\n\n", CLR_WHITE);
+
+    sysDenyHook = izinDiamHook;
+
+    console.print("Lewat gerbang system call:\n", CLR_WHITE);
+
+    u32 id = 0;
+    RdResult r = sys_add_item("Uji Izin", 1, &id);
+    izinCetakHasil("   tambah barang", r);
+
+    bool barangUjiAda = (r == RD_OK);
+
+    if (!barangUjiAda)
+    {
+        CpuMode prev = kernel_enter();
+        barangUjiAda = (ramdisk_add("Uji Izin", 1, &id) == RD_OK);
+        kernel_leave(prev);
+    }
+
+    if (barangUjiAda)
+    {
+        r = sys_update_stock(id, 2);
+        izinCetakHasil("   ubah stok    ", r);
+
+        r = sys_delete_item(id);
+        izinCetakHasil("   hapus barang ", r);
+
+        if (r == RD_OK)
+            barangUjiAda = false;
+    }
+    if (barangUjiAda)
+    {
+        CpuMode prev = kernel_enter();
+        ramdisk_delete(id);
+        kernel_leave(prev);
+    }
+
+    bool boleh = sysPermit(PERM_LIST, "barang");
+    izinCetakHasil("   lihat barang ", boleh ? RD_OK : RD_ACCESS_DENIED);
+
+    boleh = sysPermit(PERM_SAVE, "simpan");
+    izinCetakHasil("   simpan data  ", boleh ? RD_OK : RD_ACCESS_DENIED);
+
+    sysDenyHook = nullptr;
+
+    console.print("\nMode setelah system call: ", CLR_WHITE);
+    console.print(modeName(g_mode), CLR_RED);
+    console.print("\nData barang asli tidak berubah oleh uji ini.\n", CLR_WHITE);
+}
+
+static void sistemIzinMenu()
+{
+    while (true)
+    {
+        console.clear();
+
+        console.print("========== SISTEM IZIN ==========\n", CLR_RED);
+        izinTampilkanDaftar();
+
+        console.print("\n[6] Uji hak akses\n", CLR_WHITE);
+        console.print("[7] Reset izin\n", CLR_WHITE);
+        console.print("[0] Kembali\n", CLR_WHITE);
+
+        console.print("\nPilih menu: ", CLR_WHITE);
+
+        char choice = getMenuChoice();
+
+        if (choice == '1')
+            userPerms ^= PERM_ADD;
+        else if (choice == '2')
+            userPerms ^= PERM_LIST;
+        else if (choice == '3')
+            userPerms ^= PERM_UPDATE;
+        else if (choice == '4')
+            userPerms ^= PERM_DELETE;
+        else if (choice == '5')
+            userPerms ^= PERM_SAVE;
+        else if (choice == '6')
+        {
+            izinUji();
+
+            console.print("\nTekan tombol apa saja untuk kembali...");
+            keyboard.getChar();
+        }
+        else if (choice == '7')
+            userPerms = PERM_ALL;
+        else if (choice == '0')
+            return;
+        else
+        {
+            console.print("Pilihan tidak tersedia.\n", CLR_RED);
+            keyboard.getChar();
+        }
+    }
+}
 
 static void systemTestingMenu()
 {
@@ -2404,6 +2545,7 @@ static void systemTestingMenu()
         console.print("[5] Developer JACK OS\n", CLR_WHITE);
         console.print("[6] Deadlock Demo\n", CLR_WHITE);
         console.print("[7] Penjadwalan CPU Preemptive\n", CLR_WHITE);
+        console.print("[8] Sistem Izin\n", CLR_WHITE);
         console.print("[0] Back to Kernel Mode\n", CLR_WHITE);
 
         console.print("\nPilih menu: ", CLR_WHITE);
@@ -2488,6 +2630,10 @@ static void systemTestingMenu()
 
             console.print("\nTekan tombol apa saja untuk kembali...");
             keyboard.getChar();
+        }
+        else if (choice == '8')
+        {
+            sistemIzinMenu();
         }
         else if (choice == '0')
         {

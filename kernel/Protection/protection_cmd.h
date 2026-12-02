@@ -1,11 +1,4 @@
-
 #pragma once
-
-// Perintah shell untuk Protection: mode, proteksi, izin.
-// Include SETELAH syscall.h dan ramdisk_cmd.h.
-// Di runCommand tambah:
-// else if (protectionCommand(cmd)) { }
-
 static void protShowPerms()
 {
     console.print("Izin mode USER:\n", CLR_RED);
@@ -31,8 +24,6 @@ static void protShowPerms()
         CLR_WHITE);
 }
 
-// Demo: USER mencoba memanggil fungsi kernel langsung (ditolak),
-// lalu lewat gerbang system call (diterima).
 static void protDemo()
 {
     console.print("=== DEMO PROTEKSI ===\n", CLR_RED);
@@ -46,17 +37,17 @@ static void protDemo()
 
     RdResult r = ramdisk_add("Uji Proteksi", 1);
 
-    printResult("  hasil: ditolak", r == RD_ACCESS_DENIED);
+    printResult("  hasil", r == RD_OK);
 
     console.print(
-        "2) Panggil lewat gerbang sys_add_item():\n",
+        "\n2) Panggil lewat gerbang sys_add_item():\n",
         CLR_WHITE);
 
     u32 id = 0;
 
     r = sys_add_item("Uji Proteksi", 1, &id);
 
-    printResult("  hasil: diterima", r == RD_OK);
+    printResult("  hasil", r == RD_OK);
 
     if (r == RD_OK)
     {

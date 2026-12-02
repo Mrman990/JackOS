@@ -46,7 +46,7 @@ static bool rdEq(const char *a, const char *b)
 static void rdShowError(RdResult r)
 {
     if (r == RD_ACCESS_DENIED)
-        return; // alasan sudah dicetak oleh gerbang
+        return; // pesan sudah dicetak oleh gerbang
     console.print(rdMessage(r), CLR_RED);
     console.print("\n", CLR_RED);
 }
