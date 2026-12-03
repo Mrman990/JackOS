@@ -540,10 +540,12 @@ private:
     bool shift;
     bool caps;
     bool extended;
-    int arrowPending; // panah bawah = +1, panah atas = -1
+    int arrowPending;      // panah bawah = +1, panah atas = -1
+    int horizontalPending; // panah kanan = +1, panah kiri = -1
 
 public:
-    Keyboard() : shift(false), caps(false), extended(false), arrowPending(0) {}
+    Keyboard() : shift(false), caps(false), extended(false),
+                 arrowPending(0), horizontalPending(0) {}
 
     // Mengambil jumlah tekanan panah atas/bawah sejak pemanggilan terakhir.
     bool takeArrow(int *delta)
@@ -557,11 +559,24 @@ public:
         return true;
     }
 
+    // Mengambil jumlah tekanan panah kiri/kanan sejak pemanggilan terakhir.
+    bool takeHorizontal(int *delta)
+    {
+        if (delta == nullptr || horizontalPending == 0)
+            return false;
+
+        *delta = horizontalPending;
+        horizontalPending = 0;
+
+        return true;
+    }
+
     // Membuang sisa panah dari layar sebelumnya agar tidak menggeser
     // pilihan saat menu baru dibuka.
     void clearArrows()
     {
         arrowPending = 0;
+        horizontalPending = 0;
     }
 
     bool tryGetChar(char *out)
@@ -596,12 +611,16 @@ public:
             {
                 extended = false;
 
-                // Panah atas/bawah dicatat untuk fitur scroll.
+                // Panah dicatat untuk fitur scroll / geser layar.
                 // Tombol lain yang diawali 0xE0 tetap diabaikan.
                 if (sc == 0x48)
                     arrowPending--;
                 else if (sc == 0x50)
                     arrowPending++;
+                else if (sc == 0x4B)
+                    horizontalPending--;
+                else if (sc == 0x4D)
+                    horizontalPending++;
 
                 continue;
             }
@@ -859,10 +878,140 @@ static void printResult(const char *message, bool success)
         success ? CLR_WHITE : CLR_RED);
 }
 
-// Jalur keluaran pengujian preemptive ke console (tanpa mengubah UI existing).
+// ============================================================
+// HASIL PREEMPTIVE: BUFFER + GESER HORIZONTAL
+// ============================================================
+
+#define PREEMPT_REPORT_LINES 32
+#define PREEMPT_REPORT_COLS 256
+
+static char preemptReport[PREEMPT_REPORT_LINES][PREEMPT_REPORT_COLS];
+static int preemptReportCount = 0;
+static int preemptReportMaxLen = 0;
+
+static void preemptReportReset()
+{
+    preemptReportCount = 0;
+    preemptReportMaxLen = 0;
+}
+
+static void preemptReportAddLine(const char *text, int len)
+{
+    if (preemptReportCount >= PREEMPT_REPORT_LINES)
+        return;
+
+    if (len > PREEMPT_REPORT_COLS - 1)
+        len = PREEMPT_REPORT_COLS - 1;
+
+    for (int i = 0; i < len; i++)
+        preemptReport[preemptReportCount][i] = text[i];
+
+    preemptReport[preemptReportCount][len] = '\0';
+
+    if (len > preemptReportMaxLen)
+        preemptReportMaxLen = len;
+
+    preemptReportCount++;
+}
+
+// Simpan keluaran preemptive per baris, tanpa memotong di kolom 80,
+// supaya nanti bisa digeser ke samping saat ditampilkan.
 static void printPreempt(const char *text)
 {
-    console.print(text);
+    if (text == nullptr)
+        return;
+
+    int start = 0;
+
+    for (int i = 0;; i++)
+    {
+        if (text[i] == '\0')
+        {
+            if (i > start)
+                preemptReportAddLine(&text[start], i - start);
+
+            break;
+        }
+
+        if (text[i] == '\n')
+        {
+            preemptReportAddLine(&text[start], i - start);
+            start = i + 1;
+        }
+    }
+}
+
+static void preemptReportDraw(int offset)
+{
+    console.clear();
+
+    console.writeAt(
+        0, 0,
+        "========== HASIL PENJADWALAN CPU ==========",
+        CLR_RED);
+
+    for (int i = 0; i < preemptReportCount && i < 23; i++)
+    {
+        const char *line = preemptReport[i];
+        int len = 0;
+
+        while (line[len] != '\0')
+            len++;
+
+        if (offset < len)
+        {
+            // writeAt otomatis memotong di kolom 80; sisanya bisa
+            // dilihat dengan menggeser offset.
+            console.writeAt(1 + i, 0, line + offset, CLR_WHITE);
+        }
+    }
+
+    console.writeAt(
+        24, 0,
+        "< Panah kiri/kanan: geser layar >   Enter/ESC: kembali",
+        CLR_WHITE);
+}
+
+// Tampilkan hasil dengan jendela 80 kolom yang bisa digeser kiri/kanan.
+static void preemptReportShow()
+{
+    int maxOffset = preemptReportMaxLen > 80
+                        ? preemptReportMaxLen - 80
+                        : 0;
+    int offset = 0;
+
+    keyboard.clearArrows();
+    preemptReportDraw(offset);
+
+    while (true)
+    {
+        int delta = 0;
+
+        if (keyboard.takeHorizontal(&delta))
+        {
+            int next = offset + delta;
+
+            if (next < 0)
+                next = 0;
+
+            if (next > maxOffset)
+                next = maxOffset;
+
+            if (next != offset)
+            {
+                offset = next;
+                preemptReportDraw(offset);
+            }
+        }
+
+        char ch = 0;
+
+        if (keyboard.tryGetChar(&ch))
+        {
+            if (ch == '\n' || ch == 27)
+                return;
+        }
+    }
 }
 
 // ============================================================
@@ -2881,6 +3030,8 @@ static void sistemIzinMenu()
         char label3[32];
         char label4[32];
         char label5[32];
+        char label6[32];
+        bool semuaAktif = (userPerms & PERM_ALL) == PERM_ALL;
 
         izinBuatLabel(label1, sizeof(label1), "Tambah barang : ",
                       (userPerms & PERM_ADD) != 0);
@@ -2892,6 +3043,8 @@ static void sistemIzinMenu()
                       (userPerms & PERM_DELETE) != 0);
         izinBuatLabel(label5, sizeof(label5), "Simpan data   : ",
                       (userPerms & PERM_SAVE) != 0);
+        izinBuatLabel(label6, sizeof(label6), "Semua izin    : ",
+                      semuaAktif);
 
         MenuItem items[8] = {
             {label1, '1', (u8)((userPerms & PERM_ADD) ? CLR_WHITE : CLR_RED)},
@@ -2900,7 +3053,7 @@ static void sistemIzinMenu()
             {label4, '4', (u8)((userPerms & PERM_DELETE) ? CLR_WHITE : CLR_RED)},
             {label5, '5', (u8)((userPerms & PERM_SAVE) ? CLR_WHITE : CLR_RED)},
             {"Uji hak akses", '6', CLR_WHITE},
-            {"Reset izin", '7', CLR_WHITE},
+            {label6, '7', (u8)(semuaAktif ? CLR_WHITE : CLR_RED)},
             {"Kembali", '0', CLR_WHITE}};
 
         console.clear();
@@ -2931,7 +3084,7 @@ static void sistemIzinMenu()
             keyboard.getChar();
         }
         else if (choice == '7')
-            userPerms = PERM_ALL;
+            userPerms = semuaAktif ? 0 : PERM_ALL;
         else if (choice == '0')
             return;
     }
@@ -3043,6 +3196,8 @@ static void systemTestingMenu()
                 CLR_WHITE);
             console.setCursor(3, 0);
 
+            preemptReportReset();
+
             // Uji utama: preemption aktif.
             preempt_test_run(
                 printPreempt,
@@ -3057,10 +3212,8 @@ static void systemTestingMenu()
                 (unsigned int)quantumTicks,
                 1);
 
-            // Live trace berada di baris 20-23, jadi pesan ditaruh di baris 24.
-            console.setCursor(24, 0);
-            console.print("Tekan tombol apa saja untuk kembali...", CLR_WHITE);
-            keyboard.getChar();
+            // Tampilkan hasil; panah kiri/kanan menggeser layar.
+            preemptReportShow();
         }
         else if (choice == '7')
         {

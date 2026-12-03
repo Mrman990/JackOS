@@ -25,7 +25,7 @@
 #define THREADS_MAX        3u
 #define SLICES_PER_THREAD  4u
 #define TRACE_MAX          160u
-#define DISPLAY_MAX        60u
+#define DISPLAY_MAX        TRACE_MAX
 #define STACK_SIZE         8192u
 
 #define PIC1_CMD 0x20
