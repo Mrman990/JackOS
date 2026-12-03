@@ -46,8 +46,9 @@ JackOS mengimplementasikan komponen-komponen berikut:
    - Timer **PIT 100 Hz** yang terhubung ke **IRQ0**.
    - Context switch preemptive melalui `IRET` tanpa thread memanggil `yield()`.
    - Pengujian dengan 2–3 thread dan kuantum 1–10 tick.
-   - Live trace real-time pada layar, lengkap dengan pengujian kontrol tanpa preemption.
-   - Laporan hasil dapat digeser **horizontal** dengan panah kiri/kanan.
+   - Live trace real-time pada layar (baris IRQ0, THREAD, dan progres TICK), lengkap dengan pengujian kontrol tanpa preemption.
+   - Rincian proses eksekusi per tick ditampilkan pada laporan hasil.
+   - Laporan hasil dapat digeser **vertikal** (panah atas/bawah) dan **horizontal** (panah kiri/kanan).
 
 6. **Sinkronisasi & Mutex**
    - Mutex dengan operasi `lock`, `unlock`, dan antrean tunggu sederhana.
@@ -192,13 +193,15 @@ Jika ingin membuat ulang disk dari nol, hapus `disk.img` lalu jalankan ulang skr
 | Clear | Membersihkan layar |
 | Reboot | Restart sistem melalui controller keyboard |
 
-Kata sandi bawaan untuk **Kernel Mode** adalah `jack123`.
+Kata sandi bawaan untuk **Kernel Mode** adalah `jack123`. Menu utama dapat dipilih dengan panah atas/bawah atau roda mouse.
 
 ### User Mode → Inventory Management
 
+Aplikasi inventory memakai layar terbagi dua. Indikator scroll daftar barang diletakkan di **kanan bawah panel kiri** agar tidak menimpa panel `THREAD MONITOR` dan `RAM MONITOR`.
+
 | Menu | Fungsi |
 |------|--------|
-| Lihat daftar barang | Menampilkan daftar barang; scroll dengan panah atau roda mouse; `ESC` kembali |
+| Lihat daftar barang | Menampilkan daftar barang; scroll dengan panah, W/S, atau roda mouse; indikator `BARIS x-y/n` tampil di kanan bawah panel kiri; `ESC` kembali |
 | Tambah barang | Menambahkan barang baru (nama dan stok) |
 | Ubah jumlah stok | Mengubah stok berdasarkan ID barang |
 | Hapus barang | Menghapus barang berdasarkan ID |
@@ -253,7 +256,43 @@ Menu **System & Testing → Penjadwalan CPU Preemptive** menjalankan dua penguji
 2. **Uji kontrol**: tick tetap berjalan, tetapi switch otomatis dimatikan.
    - Membuktikan bahwa pergantian pada uji utama benar-benar berasal dari preemption.
 
-Hasil menampilkan jejak giliran thread, dispatch order, jumlah CPU tick, context switch, transisi status, dan status akhir. Jika sebuah baris lebih panjang dari 80 kolom, gunakan **panah kiri/kanan** untuk menggeser tampilan ke samping. Tekan **Enter** atau **ESC** untuk kembali.
+Saat pengujian berjalan, layar menampilkan proses eksekusi secara **real-time** pada tiga baris status:
+
+```text
+IRQ0   : AAAAA|BBBBB|AAAAA|BBBBB|AAAAA|BBBBB|AAAAA|BBBBB
+THREAD : AAAAABBBBBAAAAABBBBBAAAAABBBBBAAAAABBBBB
+TICK:     40  KUANTUM:  5 tick  THREAD:  2  MODE: PREEMPTIVE
+```
+
+- Baris `IRQ0` mencatat thread yang mengeksekusi setiap tick; tanda `|` adalah momen context switch.
+- Baris `THREAD` dicatat oleh thread itu sendiri, membuktikan thread benar-benar berjalan.
+- Baris `TICK` menunjukkan progres tick, kuantum, jumlah thread, dan mode pengujian secara langsung.
+
+Setelah selesai, hasil menampilkan jejak giliran, **rincian proses eksekusi per tick**, dispatch order, jumlah CPU tick, context switch, transisi status, dan status akhir. Contoh untuk 2 thread dengan kuantum 5 tick:
+
+```text
+=== PENGUJIAN CPU PREEMPTIVE (ROUND ROBIN) ===
+PIT 100 Hz | kuantum 5 tick = 50 ms | 2 thread tanpa yield()
+Jejak giliran : AAAAABBBBBAAAAABBBBBAAAAABBBBBAAAAABBBBB
+Proses eksekusi:
+  tick   1-  5 : A
+  tick   6- 10 : B   (switch A->B)
+  tick  11- 15 : A   (switch B->A)
+  tick  16- 20 : B   (switch A->B)
+  tick  21- 25 : A   (switch B->A)
+  tick  26- 30 : B   (switch A->B)
+  tick  31- 35 : A   (switch B->A)
+  tick  36- 40 : B   (switch A->B)
+Dispatch order: ABABABAB
+CPU tick      : A=20, B=20
+Context switch: A=4, B=4 (total 8)
+Transisi A    : N>R>U>R>U>R>U>R>U>T
+Transisi B    : N>R>U>R>U>R>U>R>U>T
+Status akhir  : A=TERMINATED, B=TERMINATED
+HASIL: LULUS - giliran bergantian otomatis via IRQ0 + iret.
+```
+
+Gunakan **panah atas/bawah** atau **roda mouse** untuk menggulir hasil secara vertikal, serta **panah kiri/kanan** atau **Shift + roda mouse** untuk menggeser baris yang lebih dari 80 kolom. Indikator posisi ditampilkan di **kanan bawah** dengan warna merah. Tekan **Enter** atau **ESC** untuk kembali.
 
 ---
 

@@ -164,6 +164,7 @@ static int cfg_disable_preempt = 0;
 /* Baris VGA untuk live trace (tidak memakai cursor console). */
 static int rt_isr_row = 20;
 static int rt_thread_row = 21;
+static int rt_info_row = 24;
 static uint32_t rt_col[25];
 
 /* ------------------------------------------------------------------ */
@@ -215,12 +216,51 @@ static void rt_put(int row, char ch)
     }
 }
 
+/* Tulis bilangan desimal rata kanan pada kolom tertentu. */
+static void rt_num_pad(int row, int col, uint32_t value, int width)
+{
+    char buf[12];
+    int n = 0;
+
+    if (value == 0)
+    {
+        buf[n++] = '0';
+    }
+    else
+    {
+        while (value > 0)
+        {
+            buf[n++] = (char)('0' + (value % 10));
+            value /= 10;
+        }
+    }
+
+    for (int i = 0; i < width; i++)
+    {
+        int idx = n - (width - i);
+        rt_cell(row, col + i, idx >= 0 ? buf[idx] : ' ');
+    }
+
+    rt_col[row] = (uint32_t)(col + width);
+}
+
 static void rt_begin(int isr_row, int thread_row)
 {
     rt_clear_row(isr_row);
     rt_clear_row(thread_row);
     rt_puts(isr_row, "IRQ0   : ");
     rt_puts(thread_row, "THREAD : ");
+
+    /* Baris status: memperlihatkan progres tick secara real-time. */
+    rt_clear_row(rt_info_row);
+    rt_puts(rt_info_row, "TICK: ");
+    rt_num_pad(rt_info_row, 6, 0, 6);
+    rt_puts(rt_info_row, "  KUANTUM: ");
+    rt_num_pad(rt_info_row, 23, cfg_quantum, 2);
+    rt_puts(rt_info_row, " tick  THREAD: ");
+    rt_num_pad(rt_info_row, 40, cfg_threads, 2);
+    rt_puts(rt_info_row, "  MODE: ");
+    rt_puts(rt_info_row, cfg_disable_preempt ? "TANPA PREEMPTION" : "PREEMPTIVE");
 }
 
 /* ------------------------------------------------------------------ */
@@ -408,7 +448,10 @@ uint32_t preempt_dispatch(uint32_t frame_esp)
         return frame_esp;
 
     if (preempt_reason == 0)
+    {
         ticks++;
+        rt_num_pad(rt_info_row, 6, ticks, 6);
+    }
 
     previous = current_thread;
 
@@ -615,6 +658,32 @@ static void sb_num(sb_t *b, uint32_t v)
         sb_char(b, digits[--n]);
 }
 
+/* Bilangan desimal rata kanan dengan lebar tetap. */
+static void sb_num_pad(sb_t *b, uint32_t v, int width)
+{
+    char digits[12];
+    int n = 0;
+
+    if (v == 0)
+    {
+        digits[n++] = '0';
+    }
+    else
+    {
+        while (v > 0)
+        {
+            digits[n++] = (char)('0' + (v % 10));
+            v /= 10;
+        }
+    }
+
+    for (int i = 0; i < width; i++)
+    {
+        int idx = n - (width - i);
+        sb_char(b, idx >= 0 ? digits[idx] : ' ');
+    }
+}
+
 static void sb_emit(sb_t *b, preempt_print_fn print)
 {
     if (print)
@@ -631,6 +700,54 @@ static void sb_trace(sb_t *b, const char *src, uint32_t count)
 
     if (count > shown)
         sb_str(b, "...");
+}
+
+/* Rincian proses eksekusi: kelompokkan tick yang dijalankan thread sama.
+ * Contoh keluaran:
+ *   tick   1-  5 : A
+ *   tick   6- 10 : B   (switch A->B)
+ *   tick  11- 15 : A   (switch B->A)
+ */
+static void print_execution_timeline(sb_t *b, preempt_print_fn print)
+{
+    uint32_t i = 0;
+    char previous = 0;
+
+    while (i < trace_count)
+    {
+        char ch = trace[i];
+        uint32_t start = i + 1;
+        uint32_t end = start;
+
+        while (i + 1 < trace_count && trace[i + 1] == ch)
+        {
+            i++;
+            end++;
+        }
+
+        sb_reset(b);
+        sb_str(b, "  tick ");
+        sb_num_pad(b, start, 3);
+        sb_str(b, "-");
+        sb_num_pad(b, end, 3);
+        sb_str(b, " : ");
+        sb_char(b, ch);
+
+        if (previous != 0 && previous != ch)
+        {
+            sb_str(b, "   (switch ");
+            sb_char(b, previous);
+            sb_str(b, "->");
+            sb_char(b, ch);
+            sb_str(b, ")");
+        }
+
+        sb_str(b, "\n");
+        sb_emit(b, print);
+
+        previous = ch;
+        i++;
+    }
 }
 
 /* Jejak harus bergantian per kuantum: AAAA BBBB AAAA BBBB ... */
@@ -839,6 +956,11 @@ void preempt_test_run(
         sb_emit(&line, print);
 
         sb_reset(&line);
+        sb_str(&line, "Proses eksekusi:\n");
+        sb_emit(&line, print);
+        print_execution_timeline(&line, print);
+
+        sb_reset(&line);
         sb_str(&line, "Dispatch order: ");
         sb_trace(&line, dispatch_log, dispatch_count);
         sb_str(&line, "\n");
@@ -897,6 +1019,11 @@ void preempt_test_run(
         sb_trace(&line, trace, trace_count);
         sb_str(&line, "\n");
         sb_emit(&line, print);
+
+        sb_reset(&line);
+        sb_str(&line, "Proses eksekusi kontrol:\n");
+        sb_emit(&line, print);
+        print_execution_timeline(&line, print);
 
         print_thread_values(&line, "Dispatch non-preempt: ", print, 0);
 

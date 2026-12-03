@@ -571,6 +571,12 @@ public:
         return true;
     }
 
+    // Status tombol Shift (dipakai untuk scroll horizontal dengan roda mouse).
+    bool shiftHeld() const
+    {
+        return shift;
+    }
+
     // Membuang sisa panah dari layar sebelumnya agar tidak menggeser
     // pilihan saat menu baru dibuka.
     void clearArrows()
@@ -879,10 +885,67 @@ static void printResult(const char *message, bool success)
 }
 
 // ============================================================
+// INDIKATOR SCROLL (kanan bawah, merah)
+// ============================================================
+
+// Menyusun teks tanpa sprintf (freestanding).
+static int hintAppendStr(char *buf, int pos, const char *s)
+{
+    while (*s != '\0' && pos < 63)
+        buf[pos++] = *s++;
+
+    buf[pos] = '\0';
+    return pos;
+}
+
+static int hintAppendNum(char *buf, int pos, int value)
+{
+    char tmp[12];
+    int n = 0;
+
+    if (value == 0)
+        tmp[n++] = '0';
+    else
+    {
+        while (value > 0)
+        {
+            tmp[n++] = (char)('0' + (value % 10));
+            value /= 10;
+        }
+    }
+
+    while (n > 0 && pos < 63)
+        buf[pos++] = tmp[--n];
+
+    buf[pos] = '\0';
+    return pos;
+}
+
+// Semua petunjuk scroll digambar rata kanan di baris paling bawah
+// dengan warna merah yang konsisten.
+static void drawScrollHintRight(const char *text)
+{
+    int len = 0;
+
+    while (text[len] != '\0')
+        len++;
+
+    int start = 80 - len;
+
+    if (start < 36)
+        start = 36;
+
+    for (int c = 36; c < 80; c++)
+        console.putCell(24, c, ' ', CLR_WHITE);
+
+    console.writeAt(24, start, text, CLR_RED);
+}
+
+// ============================================================
 // HASIL PREEMPTIVE: BUFFER + GESER HORIZONTAL
 // ============================================================
 
-#define PREEMPT_REPORT_LINES 32
+#define PREEMPT_REPORT_LINES 64
 #define PREEMPT_REPORT_COLS 256
 
 static char preemptReport[PREEMPT_REPORT_LINES][PREEMPT_REPORT_COLS];
@@ -941,7 +1004,7 @@ static void printPreempt(const char *text)
     }
 }
 
-static void preemptReportDraw(int offset)
+static void preemptReportDraw(int offsetX, int offsetY)
 {
     console.clear();
 
@@ -950,57 +1013,139 @@ static void preemptReportDraw(int offset)
         "========== HASIL PENJADWALAN CPU ==========",
         CLR_RED);
 
-    for (int i = 0; i < preemptReportCount && i < 23; i++)
+    for (int row = 0; row < 23; row++)
     {
-        const char *line = preemptReport[i];
+        int index = offsetY + row;
+
+        if (index >= preemptReportCount)
+            break;
+
+        const char *line = preemptReport[index];
         int len = 0;
 
         while (line[len] != '\0')
             len++;
 
-        if (offset < len)
+        if (offsetX < len)
         {
             // writeAt otomatis memotong di kolom 80; sisanya bisa
-            // dilihat dengan menggeser offset.
-            console.writeAt(1 + i, 0, line + offset, CLR_WHITE);
+            // dilihat dengan menggeser offset horizontal.
+            console.writeAt(1 + row, 0, line + offsetX, CLR_WHITE);
         }
     }
 
-    console.writeAt(
-        24, 0,
-        "< Panah kiri/kanan: geser layar >   Enter/ESC: kembali",
-        CLR_WHITE);
+    int lastRow = offsetY + 22;
+
+    if (lastRow >= preemptReportCount)
+        lastRow = preemptReportCount - 1;
+
+    char hint[64];
+    int pos = 0;
+
+    pos = hintAppendStr(hint, pos, "BARIS ");
+    pos = hintAppendNum(hint, pos, offsetY + 1);
+    pos = hintAppendStr(hint, pos, "-");
+    pos = hintAppendNum(hint, pos, lastRow + 1);
+    pos = hintAppendStr(hint, pos, "/");
+    pos = hintAppendNum(hint, pos, preemptReportCount);
+    pos = hintAppendStr(hint, pos, "  [roda; Shift=samping]");
+
+    drawScrollHintRight(hint);
 }
 
-// Tampilkan hasil dengan jendela 80 kolom yang bisa digeser kiri/kanan.
+// Tampilkan hasil dengan jendela 80 kolom yang bisa digeser kiri/kanan
+// dan atas/bawah (untuk melihat rincian proses eksekusi yang panjang).
 static void preemptReportShow()
 {
-    int maxOffset = preemptReportMaxLen > 80
-                        ? preemptReportMaxLen - 80
-                        : 0;
-    int offset = 0;
+    int maxOffsetX = preemptReportMaxLen > 80
+                         ? preemptReportMaxLen - 80
+                         : 0;
+    int maxOffsetY = preemptReportCount > 23
+                         ? preemptReportCount - 23
+                         : 0;
+    int offsetX = 0;
+    int offsetY = 0;
 
     keyboard.clearArrows();
-    preemptReportDraw(offset);
+    preemptReportDraw(offsetX, offsetY);
 
     while (true)
     {
+        // Roda mouse: arah dibalik sesuai permintaan.
+        // Shift + roda mouse = geser horizontal (kiri/kanan).
+        int wheel = 0;
+
+        if (ps2Mouse.takeScroll(&wheel))
+        {
+            if (keyboard.shiftHeld())
+            {
+                int next = offsetX + wheel;
+
+                if (next < 0)
+                    next = 0;
+
+                if (next > maxOffsetX)
+                    next = maxOffsetX;
+
+                if (next != offsetX)
+                {
+                    offsetX = next;
+                    preemptReportDraw(offsetX, offsetY);
+                }
+            }
+            else
+            {
+                int next = offsetY + wheel;
+
+                if (next < 0)
+                    next = 0;
+
+                if (next > maxOffsetY)
+                    next = maxOffsetY;
+
+                if (next != offsetY)
+                {
+                    offsetY = next;
+                    preemptReportDraw(offsetX, offsetY);
+                }
+            }
+        }
+
         int delta = 0;
 
         if (keyboard.takeHorizontal(&delta))
         {
-            int next = offset + delta;
+            int next = offsetX + delta;
 
             if (next < 0)
                 next = 0;
 
-            if (next > maxOffset)
-                next = maxOffset;
+            if (next > maxOffsetX)
+                next = maxOffsetX;
 
-            if (next != offset)
+            if (next != offsetX)
             {
-                offset = next;
-                preemptReportDraw(offset);
+                offsetX = next;
+                preemptReportDraw(offsetX, offsetY);
+            }
+        }
+
+        delta = 0;
+
+        if (keyboard.takeArrow(&delta))
+        {
+            int next = offsetY + delta;
+
+            if (next < 0)
+                next = 0;
+
+            if (next > maxOffsetY)
+                next = maxOffsetY;
+
+            if (next != offsetY)
+            {
+                offsetY = next;
+                preemptReportDraw(offsetX, offsetY);
             }
         }
 
@@ -1243,39 +1388,29 @@ static int syncDigits(int n)
     return d;
 }
 
-// Baris petunjuk di bawah log: "LOG 1-9/29  [W/S/panah/roda]".
+// Baris petunjuk di kanan bawah: "LOG 1-9/29  [W/S/panah/roda]".
 static void syncDrawScrollStatus(int row, int offset, int rows)
 {
-    if (row < 0 || row >= 25)
-        return;
-
-    for (int c = 42; c < 80; c++)
-        console.putCell(row, c, ' ', CLR_WHITE);
+    (void)row;
 
     int first = offset + 1;
     int last = offset + rows;
-    int col = 42;
 
-    console.writeAt(row, col, "LOG ", CLR_RED);
-    col += 4;
+    char hint[64];
+    int pos = 0;
 
-    writeNumberAt(row, col, first, CLR_WHITE);
-    col += syncDigits(first);
-
-    console.putCell(row, col++, '-', CLR_WHITE);
-
-    writeNumberAt(row, col, last, CLR_WHITE);
-    col += syncDigits(last);
-
-    console.putCell(row, col++, '/', CLR_WHITE);
-
-    writeNumberAt(row, col, syncLogCount, CLR_WHITE);
-    col += syncDigits(syncLogCount);
-
-    console.writeAt(row, col + 2, "[W/S/panah/roda]", CLR_WHITE);
+    pos = hintAppendStr(hint, pos, "LOG ");
+    pos = hintAppendNum(hint, pos, first);
+    pos = hintAppendStr(hint, pos, "-");
+    pos = hintAppendNum(hint, pos, last);
+    pos = hintAppendStr(hint, pos, "/");
+    pos = hintAppendNum(hint, pos, syncLogCount);
+    pos = hintAppendStr(hint, pos, "  [W/S/panah/roda]");
 
     if (console.historyRows() > 0)
-        console.writeAt(row, col + 19, "L=layar", CLR_WHITE);
+        pos = hintAppendStr(hint, pos, " L=layar");
+
+    drawScrollHintRight(hint);
 }
 
 // Salinan layar saat pengujian selesai (untuk scrollback layar penuh).
@@ -1305,23 +1440,16 @@ static void syncRenderScreen(int top, int hist)
 
 static void syncDrawScreenHint(int top, int hist)
 {
-    for (int c = 42; c < 80; c++)
-        console.putCell(24, c, ' ', CLR_WHITE);
+    char hint[64];
+    int pos = 0;
 
-    int col = 42;
+    pos = hintAppendStr(hint, pos, "LAYAR ");
+    pos = hintAppendNum(hint, pos, top + 1);
+    pos = hintAppendStr(hint, pos, "/");
+    pos = hintAppendNum(hint, pos, hist + 1);
+    pos = hintAppendStr(hint, pos, "  [W/S/panah/roda] L=log");
 
-    console.writeAt(24, col, "LAYAR ", CLR_RED);
-    col += 6;
-
-    writeNumberAt(24, col, top + 1, CLR_WHITE);
-    col += syncDigits(top + 1);
-
-    console.putCell(24, col++, '/', CLR_WHITE);
-
-    writeNumberAt(24, col, hist + 1, CLR_WHITE);
-    col += syncDigits(hist + 1);
-
-    console.writeAt(24, col + 1, "L=log", CLR_WHITE);
+    drawScrollHintRight(hint);
 }
 
 // Pengganti "tekan tombol apa saja": layar bisa di-scroll penuh (input dan
@@ -1333,6 +1461,7 @@ static void syncWaitWithScroll()
 
     if (hist == 0 && syncLogCount <= SYNC_LOG_VISIBLE)
     {
+        drawScrollHintRight("Enter/ESC: kembali");
         keyboard.getChar();
         return;
     }
@@ -1374,9 +1503,10 @@ static void syncWaitWithScroll()
         int delta = 0;
         int part = 0;
 
-        // Arah roda mouse dibalik: putar ke bawah = turun, ke atas = naik.
+        // Arah roda mouse dibalik (invers): putar ke atas = turun,
+        // putar ke bawah = naik.
         if (ps2Mouse.takeScroll(&part))
-            delta -= part;
+            delta += part;
 
         if (keyboard.takeArrow(&part))
             delta += part;
@@ -1454,23 +1584,23 @@ static void syncWaitWithScroll()
 // Petunjuk scroll untuk tampilan layar penuh (tanpa panel log).
 static void screenDrawWaitHint(int top, int hist)
 {
-    for (int c = 42; c < 80; c++)
-        console.putCell(24, c, ' ', CLR_WHITE);
+    char hint[64];
+    int pos = 0;
 
-    int col = 42;
+    if (hist == 0)
+    {
+        pos = hintAppendStr(hint, pos, "Enter/ESC: kembali");
+    }
+    else
+    {
+        pos = hintAppendStr(hint, pos, "LAYAR ");
+        pos = hintAppendNum(hint, pos, top + 1);
+        pos = hintAppendStr(hint, pos, "/");
+        pos = hintAppendNum(hint, pos, hist + 1);
+        pos = hintAppendStr(hint, pos, "  [W/S/panah/roda]");
+    }
 
-    console.writeAt(24, col, "LAYAR ", CLR_RED);
-    col += 6;
-
-    writeNumberAt(24, col, top + 1, CLR_WHITE);
-    col += syncDigits(top + 1);
-
-    console.putCell(24, col++, '/', CLR_WHITE);
-
-    writeNumberAt(24, col, hist + 1, CLR_WHITE);
-    col += syncDigits(hist + 1);
-
-    console.writeAt(24, col + 1, "[W/S/panah/roda]", CLR_WHITE);
+    drawScrollHintRight(hint);
 }
 
 // Menunggu tombol kembali, tetapi layar hasil bisa di-scroll ke atas
@@ -1478,12 +1608,6 @@ static void screenDrawWaitHint(int top, int hist)
 static void waitScreenWithScroll()
 {
     int hist = console.historyRows();
-
-    if (hist == 0)
-    {
-        keyboard.getChar();
-        return;
-    }
 
     for (int r = 0; r < 25; r++)
         for (int c = 0; c < 80; c++)
@@ -1503,7 +1627,7 @@ static void waitScreenWithScroll()
         int part = 0;
 
         if (ps2Mouse.takeScroll(&part))
-            delta -= part;
+            delta += part;
 
         if (keyboard.takeArrow(&part))
             delta += part;
@@ -2191,8 +2315,16 @@ static char pilihMenu(
     while (true)
     {
         int delta = 0;
+        int part = 0;
 
-        if (keyboard.takeArrow(&delta))
+        // Roda mouse juga dapat memindahkan pilihan menu (arah invers).
+        if (ps2Mouse.takeScroll(&part))
+            delta += part;
+
+        if (keyboard.takeArrow(&part))
+            delta += part;
+
+        if (delta != 0)
         {
             int prev = sel;
 
@@ -2669,7 +2801,7 @@ static char showBanner()
 
     console.writeAt(
         21, 28,
-        "Panah atas/bawah: pilih   Enter: OK",
+        "Panah/roda mouse: pilih   Enter: OK",
         CLR_WHITE);
 
     // Animasi bendera dan denyut tulisan JACK OS berjalan sampai
@@ -2681,8 +2813,16 @@ static char showBanner()
     while (true)
     {
         int delta = 0;
+        int part = 0;
 
-        if (keyboard.takeArrow(&delta))
+        // Roda mouse juga dapat memindahkan pilihan menu utama.
+        if (ps2Mouse.takeScroll(&part))
+            delta += part;
+
+        if (keyboard.takeArrow(&part))
+            delta += part;
+
+        if (delta != 0)
         {
             int prev = sel;
 
@@ -3059,10 +3199,7 @@ static void sistemIzinMenu()
         console.clear();
         izinTampilkanHeader();
 
-        console.writeAt(
-            16, 4,
-            "Panah atas/bawah: pilih   Enter: OK",
-            CLR_WHITE);
+        drawScrollHintRight("Panah/roda: pilih  Enter: OK");
 
         char choice = pilihMenu(6, 6, items, 8, &selection);
 
@@ -3081,7 +3218,7 @@ static void sistemIzinMenu()
             izinUji();
 
             console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
+            waitScreenWithScroll();
         }
         else if (choice == '7')
             userPerms = semuaAktif ? 0 : PERM_ALL;
@@ -3111,10 +3248,7 @@ static void systemTestingMenu()
             "========== SYSTEM & TESTING ==========",
             CLR_RED);
 
-        console.writeAt(
-            12, 4,
-            "Panah atas/bawah: pilih   Enter: OK",
-            CLR_WHITE);
+        drawScrollHintRight("Panah/roda: pilih  Enter: OK");
 
         char choice = pilihMenu(3, 6, items, 8, nullptr);
 
@@ -3132,7 +3266,7 @@ static void systemTestingMenu()
             console.print("Fitur      : VGA, Keyboard, Thread, Scheduler\n", CLR_WHITE);
 
             console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
+            waitScreenWithScroll();
         }
         else if (choice == '2')
         {
@@ -3141,7 +3275,7 @@ static void systemTestingMenu()
             showMem();
 
             console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
+            waitScreenWithScroll();
         }
         else if (choice == '3')
         {
@@ -3155,7 +3289,7 @@ static void systemTestingMenu()
             hapusStorage();
 
             console.print("\nTekan tombol apa saja untuk kembali...");
-            keyboard.getChar();
+            waitScreenWithScroll();
         }
         else if (choice == '5')
         {

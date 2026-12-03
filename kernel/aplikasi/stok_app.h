@@ -301,6 +301,82 @@ static void ramMonDraw()
     }
 }
 
+// ================= INDIKATOR SCROLL PANEL KIRI =================
+// Karena layar terbagi dua, indikator diletakkan di kanan bawah panel kiri
+// (baris 24, kolom 2..38) agar tidak menimpa THREAD/RAM MONITOR.
+
+#define STOK_LEFT_LAST_COL 38
+
+static int stokHintNum(char *buf, int pos, int value)
+{
+    char digits[12];
+    int n = 0;
+
+    if (value == 0)
+        digits[n++] = '0';
+    else
+    {
+        while (value > 0)
+        {
+            digits[n++] = (char)('0' + (value % 10));
+            value /= 10;
+        }
+    }
+
+    while (n > 0)
+        buf[pos++] = digits[--n];
+
+    return pos;
+}
+
+static void stokListHint(int offset, int total)
+{
+    char text[48];
+    int pos = 0;
+
+    if (total > 9)
+    {
+        const char *awal = "BARIS ";
+        const char *akhir = "  [roda/panah]";
+
+        for (int i = 0; awal[i] != '\0'; i++)
+            text[pos++] = awal[i];
+
+        pos = stokHintNum(text, pos, offset + 1);
+        text[pos++] = '-';
+        pos = stokHintNum(text, pos, offset + 9);
+        text[pos++] = '/';
+        pos = stokHintNum(text, pos, total);
+
+        for (int i = 0; akhir[i] != '\0'; i++)
+            text[pos++] = akhir[i];
+    }
+    else
+    {
+        const char *akhir = "ESC: kembali";
+
+        for (int i = 0; akhir[i] != '\0'; i++)
+            text[pos++] = akhir[i];
+    }
+
+    text[pos] = '\0';
+
+    int start = STOK_LEFT_LAST_COL + 1 - pos;
+
+    if (start < 2)
+        start = 2;
+
+    char blank[40];
+
+    for (int i = 0; i < 39; i++)
+        blank[i] = ' ';
+
+    blank[39] = '\0';
+
+    sys_write_at(24, 0, blank, CLR_WHITE);
+    sys_write_at(24, start, text, CLR_RED);
+}
+
 // ================= CRUD =================
 
 static void stokMenuLihat()
@@ -314,106 +390,72 @@ static void stokMenuLihat()
     if (result != RD_OK)
         return;
 
-    // Petunjuk penggunaan.
-    sys_write_at(
-        13, 2,
-        "Panah/roda: scroll   ESC: kembali",
-        CLR_WHITE);
-
     shellMonitorSetState(SHELL_MONITOR_WAITING);
+    stokListHint(offset, totalItems);
 
     while (true)
     {
         char key = 0;
-
-        // Periksa keyboard.
         bool keyAvailable = sys_try_getchar(&key);
 
-        // Periksa mouse.
         int delta = 0;
         bool scrollAvailable = sys_mouse_take_scroll(&delta);
 
-        if (scrollAvailable && totalItems > 9)
-        {
-            int newOffset = offset;
-
-            // Scroll ke atas.
-            if (delta > 0)
-                newOffset -= delta;
-
-            // Scroll ke bawah.
-            else if (delta < 0)
-                newOffset += -delta;
-
-            // Batas posisi scroll.
-            if (newOffset < 0)
-                newOffset = 0;
-
-            int maxOffset = totalItems - 9;
-
-            if (newOffset > maxOffset)
-                newOffset = maxOffset;
-
-            // Perbarui daftar jika posisi berubah.
-            if (newOffset != offset)
-            {
-                offset = newOffset;
-
-                sys_list_items_panel(
-                    offset,
-                    &totalItems);
-
-                sys_write_at(
-                    13, 2,
-                    "Panah/roda: scroll   ESC: kembali",
-                    CLR_WHITE);
-            }
-        }
-
-        // Panah atas/bawah juga bisa menggeser daftar.
         int arrowDelta = 0;
+        bool arrowAvailable = sys_keyboard_take_arrow(&arrowDelta);
 
-        if (sys_keyboard_take_arrow(&arrowDelta) && totalItems > 9)
+        int change = 0;
+
+        // Arah roda mouse dibuat sama dengan halaman kernel (invers).
+        if (scrollAvailable)
+            change += delta;
+
+        if (arrowAvailable)
+            change += arrowDelta;
+
+        if (keyAvailable)
         {
-            int newOffset = offset + arrowDelta;
-            int maxOffset = totalItems - 9;
+            if (key == 27)
+                break;
 
-            if (newOffset < 0)
-                newOffset = 0;
-
-            if (newOffset > maxOffset)
-                newOffset = maxOffset;
-
-            if (newOffset != offset)
-            {
-                offset = newOffset;
-
-                sys_list_items_panel(
-                    offset,
-                    &totalItems);
-
-                sys_write_at(
-                    13, 2,
-                    "Panah/roda: scroll   ESC: kembali",
-                    CLR_WHITE);
-            }
+            if (key == 'w' || key == 'W')
+                change -= 1;
+            else if (key == 's' || key == 'S')
+                change += 1;
         }
 
-        // ESC untuk kembali ke menu Inventory.
-        if (keyAvailable && key == 27)
-            break;
+        int maxOffset = (totalItems > 9) ? totalItems - 9 : 0;
+        int newOffset = offset + change;
 
-        if (!keyAvailable)
+        if (newOffset < 0)
+            newOffset = 0;
+
+        if (newOffset > maxOffset)
+            newOffset = maxOffset;
+
+        if (newOffset != offset)
+        {
+            offset = newOffset;
+
+            sys_list_items_panel(offset, &totalItems);
+            stokListHint(offset, totalItems);
+        }
+
+        if (!keyAvailable && !scrollAvailable && !arrowAvailable)
             yield();
     }
 
     shellMonitorSetState(SHELL_MONITOR_RUNNING);
 
-    // Bersihkan petunjuk scroll.
-    sys_write_at(
-        13, 2,
-        "                                     ",
-        CLR_WHITE);
+    // Bersihkan indikator scroll di panel kiri.
+    char blank[40];
+
+    for (int i = 0; i < 39; i++)
+        blank[i] = ' ';
+
+    blank[39] = '\0';
+
+    sys_write_at(24, 0, blank, CLR_WHITE);
 }
 
 static void stokMenuTambah()
@@ -574,8 +616,16 @@ static char stokPilihMenu()
     while (true)
     {
         int delta = 0;
+        int part = 0;
 
-        if (sys_keyboard_take_arrow(&delta))
+        // Roda mouse juga dapat memindahkan pilihan menu.
+        if (sys_mouse_take_scroll(&part))
+            delta += part;
+
+        if (sys_keyboard_take_arrow(&part))
+            delta += part;
+
+        if (delta != 0)
         {
             int prev = sel;
 
